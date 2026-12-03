@@ -175,7 +175,7 @@ class LauncherWidget(QWidget):
         root.setContentsMargins(sp(18), sp(16), sp(18), sp(20))
         root.setSpacing(sp(14))
 
-        title = QLabel("Meis Notes 2026 Launcher")
+        title = QLabel("Manas Notes 2026 Launcher")
         title.setStyleSheet(f"font-size:{sp(20)}px; font-weight:800;")
         sub = QLabel("Manage AI keys and launch the local backend + frontend.")
         sub.setStyleSheet(f"color:{self.colors.get('muted', '#8b93a7')}; font-size:{sp(12)}px;")
@@ -401,7 +401,7 @@ class LauncherWidget(QWidget):
 
 
 def main() -> int:
-    return run_widget(lambda shell: LauncherWidget(shell.ui), app_name="Meis Notes 2026", org="MeisNotes2026")
+    return run_widget(lambda shell: LauncherWidget(shell.ui), app_name="Manas Notes 2026", org="ManasNotes2026")
 
 
 if __name__ == "__main__":

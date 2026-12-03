@@ -96,7 +96,7 @@ export default function SettingsPanel({ open, onClose, room, noteCount, syncStat
           <div className="settings-brand">
             <span className="settings-avatar"><UserRound size={18} /></span>
             <div>
-              <strong>Meis Notes 2026</strong>
+              <strong>Manas Notes 2026</strong>
               <span>Local-first workspace</span>
             </div>
           </div>

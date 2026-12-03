@@ -1,4 +1,4 @@
-# Meis Notes 2026
+# Manas Notes 2026
 
 Local-first React + TypeScript + Vite PWA for notes, tasks, documents, chat, reports, mind maps, agenda, trash, and an AI assistant backed by OpenAI / Anthropic / Gemini / Ollama.
 

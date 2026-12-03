@@ -21,8 +21,8 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.svg'],
       manifest: {
-        name: 'Meis Notes 2026',
-        short_name: 'Meis 2026',
+        name: 'Manas Notes 2026',
+        short_name: 'Manas 2026',
         description: 'Local-first notes, tasks, docs, chat, and AI workspace',
         theme_color: '#19191f',
         background_color: '#ffffff',
