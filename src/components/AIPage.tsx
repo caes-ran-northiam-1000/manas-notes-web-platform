@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Archive, ArchiveRestore, Paperclip, Pencil, Pin, Plus, Search, Sparkles, Trash2 } from 'lucide-react'
 import AIPanel from './AIPanel'
 import type { Note } from '../data/notes'
+import { storeGet, storeSet } from '../services/localStore'
 
 interface Conv {
   id: string
@@ -13,13 +14,13 @@ interface Conv {
   updatedAt: number
 }
 
-const KEY = 'meister-ai-conversations:v1'
+const KEY = 'manas-ai-conversations:v1'
 const uid = () => `conv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
-const skey = (id: string) => `meister-ai-conv:${id}`
+const skey = (id: string) => `manas-ai-conv:${id}`
 
 function load(): Conv[] {
   try {
-    const raw = localStorage.getItem(KEY)
+    const raw = storeGet(KEY)
     const parsed = raw ? JSON.parse(raw) : []
     return Array.isArray(parsed) ? parsed : []
   } catch {
@@ -51,7 +52,7 @@ export default function AIPage({ notes }: { notes: Note[] }) {
 
   useEffect(() => {
     try {
-      localStorage.setItem(KEY, JSON.stringify(convs))
+      storeSet(KEY, JSON.stringify(convs))
     } catch {
       /* ignore */
     }

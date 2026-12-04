@@ -1,3 +1,4 @@
+import { storeGet } from '../services/localStore'
 export type SectionColor = 'teal' | 'blue' | 'violet' | 'green' | 'orange' | 'pink' | 'gray'
 export type SectionIcon = 'bulb' | 'wave' | 'check' | 'star' | 'flag' | 'bolt'
 
@@ -23,6 +24,10 @@ export interface TaskItem {
   assignee?: string
   sectionId: string
   dueDate?: string // ISO yyyy-mm-dd
+  /** Recurrence rule: 'daily' | 'weekly' | 'monthly' | 'weekdays' */
+  repeat?: 'daily' | 'weekly' | 'monthly' | 'weekdays'
+  /** Id of the note this task was extracted from (bidirectional link). */
+  sourceNoteId?: string
   priority?: 'low' | 'medium' | 'high'
   checklist?: { id: string; text: string; done: boolean }[]
   description?: string
@@ -62,7 +67,7 @@ export const BOARD_KEY = 'meister-board:v1'
 
 export function loadBoard(): BoardState {
   try {
-    const raw = localStorage.getItem(BOARD_KEY)
+    const raw = storeGet(BOARD_KEY)
     if (raw) {
       const parsed = JSON.parse(raw) as BoardState
       if (parsed?.sections?.length) {

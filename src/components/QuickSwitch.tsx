@@ -4,6 +4,7 @@ import type { Note } from '../data/notes'
 import { type BoardState, type TaskItem } from '../data/tasks'
 import { CHAT_KEY } from './ChatPanel'
 import { DOCS_KEY } from './DocsPanel'
+import { storeGet } from '../services/localStore'
 
 interface Props {
   open: boolean
@@ -54,7 +55,7 @@ function stripHtml(html: string): string {
 
 function readJson<T>(key: string): T[] {
   try {
-    const raw = localStorage.getItem(key)
+    const raw = storeGet(key)
     if (!raw) return []
     const parsed = JSON.parse(raw)
     return Array.isArray(parsed) ? (parsed as T[]) : []

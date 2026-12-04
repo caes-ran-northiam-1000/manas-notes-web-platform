@@ -25,3 +25,7 @@ dist-ssr
 
 # Secrets
 .env
+
+# Server runtime
+.server-token
+ai-usage.jsonl

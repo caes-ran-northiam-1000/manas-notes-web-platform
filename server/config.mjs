@@ -30,19 +30,19 @@ export const AI_CONFIG = {
     id: 'openai',
     label: 'GPT',
     apiKey: process.env.OPENAI_API_KEY || process.env.AI_OPENAI_API_KEY || '',
-    models: csv(process.env.OPENAI_MODELS, 'gpt-4o-mini,gpt-4o'),
+    models: csv(process.env.OPENAI_MODELS, 'gpt-4.1-mini,gpt-4o,gpt-4o-mini'),
   },
   anthropic: {
     id: 'anthropic',
     label: 'Claude',
     apiKey: process.env.ANTHROPIC_API_KEY || process.env.AI_ANTHROPIC_API_KEY || '',
-    models: csv(process.env.ANTHROPIC_MODELS, 'claude-3-5-haiku-latest,claude-3-5-sonnet-latest'),
+    models: csv(process.env.ANTHROPIC_MODELS, 'claude-sonnet-4-5,claude-haiku-4-5,claude-3-5-haiku-latest'),
   },
   gemini: {
     id: 'gemini',
     label: 'Gemini',
     apiKey: process.env.GEMINI_API_KEY || process.env.AI_GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '',
-    models: csv(process.env.GEMINI_MODELS, 'gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite'),
+    models: csv(process.env.GEMINI_MODELS, 'gemini-2.5-flash,gemini-2.5-pro,gemini-3.8-flash'),
   },
   ollama: {
     id: 'ollama',

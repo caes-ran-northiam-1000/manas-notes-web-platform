@@ -17,21 +17,16 @@ import {
   Star,
   Flag,
   Zap,
-  X,
-  Check,
-  Users,
-  SquarePlus,
   CalendarDays,
   List as ListIcon,
   LayoutGrid,
-  ChevronLeft,
-  ChevronRight,
 } from 'lucide-react'
 import DocsPanel from './DocsPanel'
 import ChatPanel from './ChatPanel'
 import TaskDrawer from './TaskDrawer'
 import TaskAIComposer from './TaskAIComposer'
 import { celebrate } from '../utils/confetti'
+import type { Note } from '../data/notes'
 import {
   COLOR_ORDER,
   SECTION_COLORS,
@@ -51,111 +46,11 @@ const SECTION_ICONS: Record<SectionIcon, typeof Lightbulb> = {
 
 const uid = () => `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
 
-/* ---------- projects sidebar ---------- */
-
-function ProjectsPanel({ onHide }: { onHide: () => void }) {
-  const [query, setQuery] = useState('')
-  return (
-    <aside className="projects-panel">
-      <div className="projects-head">
-        <span className="projects-title">Projects</span>
-        <button type="button" className="projects-icon-btn" aria-label="More">
-          <MoreHorizontal size={16} />
-        </button>
-        <button type="button" className="projects-icon-btn" aria-label="New project">
-          <SquarePlus size={16} />
-        </button>
-        <button type="button" className="projects-icon-btn" aria-label="Hide sidebar" onClick={onHide}>
-          <PanelLeft size={16} />
-        </button>
-      </div>
-      <div className="projects-search">
-        <Search size={16} />
-        <input
-          placeholder="Filter projects"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-      </div>
-      <div className="projects-scroll">
-        <div className="projects-group">My Projects</div>
-        <button type="button" className="project-item project-item--active">
-          <span className="project-avatar">
-            <Users size={14} />
-          </span>
-          <span className="project-name">Northiam&apos;s Team&apos;s Project</span>
-        </button>
-      </div>
-    </aside>
-  )
-}
-
-/* ---------- task card ---------- */
-
-interface TaskCardProps {
-  task: TaskItem
-  onToggle: (id: string) => void
-  onDelete: (id: string) => void
-  onOpen: (id: string) => void
-  onPin?: (id: string) => void
-}
-
-function TaskCard({ task, onToggle, onDelete, onOpen, onPin }: TaskCardProps) {
-  return (
-    <div
-      className={`task-card${task.done ? ' task-card--done' : ''}`}
-      draggable
-      onClick={() => onOpen(task.id)}
-      onDragStart={(e) => {
-        e.dataTransfer.setData('text/task-id', task.id)
-        e.dataTransfer.effectAllowed = 'move'
-      }}
-    >
-      <button
-        type="button"
-        className={`task-check${task.done ? ' task-check--done' : ''}`}
-        aria-label={task.done ? 'Mark as not done' : 'Mark as done'}
-        onClick={(e) => {
-          e.stopPropagation()
-          onToggle(task.id)
-        }}
-      >
-        {task.done && <Check size={12} strokeWidth={3} />}
-      </button>
-      <div className="task-card__body">
-        <span className="task-title">{task.title}</span>
-        {task.tag && <span className="task-tag">{task.tag}</span>}
-      </div>
-      {task.assignee && <span className="task-avatar">{task.assignee}</span>}
-      {onPin && (
-        <button
-          type="button"
-          className={`task-card__pin${task.pinId ? ' task-card__pin--on' : ''}`}
-          aria-label={task.pinId ? 'Unpin' : 'Pin to Focus'}
-          onClick={(e) => {
-            e.stopPropagation()
-            onPin(task.id)
-          }}
-        >
-          <Star size={13} fill={task.pinId ? 'currentColor' : 'none'} />
-        </button>
-      )}
-      <button
-        type="button"
-        className="task-delete"
-        aria-label="Delete task"
-        onClick={(e) => {
-          e.stopPropagation()
-          onDelete(task.id)
-        }}
-      >
-        <X size={14} />
-      </button>
-    </div>
-  )
-}
-
-/* ---------- board ---------- */
+import { ProjectsPanel } from './board/ProjectsPanel'
+import { TaskCard } from './board/TaskCard'
+import { TaskListView } from './board/TaskListView'
+import { TaskCalendar } from './board/TaskCalendar'
+export { TaskCard }
 
 interface TasksBoardProps {
   board: BoardState
@@ -165,9 +60,11 @@ interface TasksBoardProps {
   focusTab?: 'tasks' | 'documents' | 'chat'
   focusTabNonce?: number
   focusDocId?: string
+  notes?: Note[]
+  onOpenNote?: (id: string) => void
 }
 
-export default function TasksBoard({ board, onBoardChange, focusTaskId, focusTaskNonce = 0, focusTab, focusTabNonce = 0, focusDocId }: TasksBoardProps) {
+export default function TasksBoard({ board, onBoardChange, focusTaskId, focusTaskNonce = 0, focusTab, focusTabNonce = 0, focusDocId, notes = [], onOpenNote }: TasksBoardProps) {
   const [panelOpen, setPanelOpen] = useState(true)
   const [tab, setTab] = useState<'tasks' | 'documents' | 'chat'>('tasks')
   const [query, setQuery] = useState('')
@@ -265,10 +162,28 @@ export default function TasksBoard({ board, onBoardChange, focusTaskId, focusTas
     }))
   }
 
+  // Keyboard reorder: swap a task with its neighbor inside the same section.
+  const moveTaskOrder = (taskId: string, dir: -1 | 1) => {
+    update((b) => {
+      const task = b.tasks.find((t) => t.id === taskId)
+      if (!task) return b
+      const siblings = b.tasks.filter((t) => t.sectionId === task.sectionId && !t.trashed)
+      const idx = siblings.findIndex((t) => t.id === taskId)
+      const swapWith = siblings[idx + dir]
+      if (!swapWith) return b
+      const a = b.tasks.findIndex((t) => t.id === taskId)
+      const c = b.tasks.findIndex((t) => t.id === swapWith.id)
+      if (a < 0 || c < 0) return b
+      const tasks = [...b.tasks]
+      ;[tasks[a]!, tasks[c]!] = [tasks[c]!, tasks[a]!]
+      return { ...b, tasks }
+    })
+  }
+
   const addSection = () => {
-    const color = COLOR_ORDER[board.sections.length % COLOR_ORDER.length]
+    const color = COLOR_ORDER[board.sections.length % COLOR_ORDER.length]!
     const icons: SectionIcon[] = ['bulb', 'wave', 'check', 'star', 'flag', 'bolt']
-    const icon = icons[board.sections.length % icons.length]
+    const icon = icons[board.sections.length % icons.length]!
     const id = `s-${Date.now().toString(36)}`
     update((b) => ({
       ...b,
@@ -334,7 +249,7 @@ export default function TasksBoard({ board, onBoardChange, focusTaskId, focusTas
                 className={`board-tab${tab === t ? ' board-tab--active' : ''}`}
                 onClick={() => setTab(t)}
               >
-                {t[0].toUpperCase() + t.slice(1)}
+                {t[0]!.toUpperCase() + t.slice(1)}
               </button>
             ))}
           </div>
@@ -506,6 +421,8 @@ export default function TasksBoard({ board, onBoardChange, focusTaskId, focusTas
                           onDelete={deleteTask}
                           onOpen={setOpenTaskId}
                           onPin={quickPin}
+                          onMove={moveTaskOrder}
+                          siblings={sectionTasks}
                         />
                       ))}
                       {addingTo === section.id && (
@@ -540,6 +457,7 @@ export default function TasksBoard({ board, onBoardChange, focusTaskId, focusTas
                 onToggle={toggleTask}
                 onDelete={deleteTask}
                 onOpen={setOpenTaskId}
+                onMove={moveTaskOrder}
               />
             ) : (
               <TaskCalendar board={board} onOpen={setOpenTaskId} />
@@ -553,114 +471,9 @@ export default function TasksBoard({ board, onBoardChange, focusTaskId, focusTas
           onClose={() => setOpenTaskId(null)}
           onChange={patchTask}
           onDelete={deleteTask}
+          notes={notes}
+          onOpenNote={onOpenNote}
         />
-      </div>
-    </div>
-  )
-}
-
-interface ListViewProps {
-  board: BoardState
-  tasksBySection: Map<string, TaskItem[]>
-  onToggle: (id: string) => void
-  onDelete: (id: string) => void
-  onOpen: (id: string) => void
-}
-
-function TaskListView({ board, tasksBySection, onToggle, onDelete, onOpen }: ListViewProps) {
-  const anyTasks = board.sections.some((s) => (tasksBySection.get(s.id) ?? []).length > 0)
-  return (
-    <div className="board-list">
-      {!anyTasks && <p className="board-col__empty">No tasks yet.</p>}
-      {board.sections.map((sec) => {
-        const tasks = tasksBySection.get(sec.id) ?? []
-        if (!tasks.length) return null
-        const color = SECTION_COLORS[sec.color]
-        return (
-          <section key={sec.id} className="list-group">
-            <h3 className="list-group__title">
-              <span className="sec-dot" style={{ background: color.bar }} />
-              {sec.title}
-              <span className="list-group__count">{tasks.length}</span>
-            </h3>
-            {tasks.map((t) => (
-              <TaskCard key={t.id} task={t} onToggle={onToggle} onDelete={onDelete} onOpen={onOpen} />
-            ))}
-          </section>
-        )
-      })}
-    </div>
-  )
-}
-
-function TaskCalendar({ board, onOpen }: { board: BoardState; onOpen: (id: string) => void }) {
-  const [offset, setOffset] = useState(0)
-  const base = new Date()
-  base.setDate(1)
-  base.setMonth(base.getMonth() + offset)
-  const y = base.getFullYear()
-  const m = base.getMonth()
-  const firstDow = base.getDay()
-  const daysIn = new Date(y, m + 1, 0).getDate()
-  const cells: (number | null)[] = [
-    ...Array<null>(firstDow).fill(null),
-    ...Array.from({ length: daysIn }, (_, i) => i + 1),
-  ]
-  while (cells.length % 7) cells.push(null)
-
-  const dueMap = new Map<number, TaskItem[]>()
-  for (const t of board.tasks) {
-    if (t.trashed || !t.dueDate) continue
-    const [dy, dm, dd] = t.dueDate.split('-').map(Number)
-    if (dy === y && dm - 1 === m) {
-      const arr = dueMap.get(dd) ?? []
-      arr.push(t)
-      dueMap.set(dd, arr)
-    }
-  }
-  const today = new Date()
-  const label = base.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
-
-  return (
-    <div className="cal-wrap">
-      <div className="cal-nav">
-        <button type="button" className="board-icon-btn" onClick={() => setOffset((o) => o - 1)} aria-label="Previous month">
-          <ChevronLeft size={18} />
-        </button>
-        <strong className="cal-label">{label}</strong>
-        <button type="button" className="board-icon-btn" onClick={() => setOffset((o) => o + 1)} aria-label="Next month">
-          <ChevronRight size={18} />
-        </button>
-      </div>
-      <div className="cal-grid">
-        {['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map((d) => (
-          <div key={d} className="cal-dow">{d}</div>
-        ))}
-        {cells.map((day, i) => {
-          const due = day ? dueMap.get(day) ?? [] : []
-          const isToday = day === today.getDate() && m === today.getMonth() && y === today.getFullYear()
-          return (
-            <div key={i} className={`cal-cell${day ? '' : ' cal-cell--empty'}${isToday ? ' cal-cell--today' : ''}`}>
-              {day && (
-                <>
-                  <span className="cal-day">{day}</span>
-                  {due.slice(0, 3).map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      className={`cal-task${t.done ? ' cal-task--done' : ''}`}
-                      style={{ borderLeftColor: (() => { const s = board.sections.find((x) => x.id === t.sectionId); return s ? SECTION_COLORS[s.color].bar : '#999' })() }}
-                      onClick={() => onOpen(t.id)}
-                    >
-                      {t.title}
-                    </button>
-                  ))}
-                  {due.length > 3 && <span className="cal-more">+{due.length - 3} more</span>}
-                </>
-              )}
-            </div>
-          )
-        })}
       </div>
     </div>
   )

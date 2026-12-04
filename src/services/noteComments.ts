@@ -1,3 +1,4 @@
+import { storeGet, storeSet } from './localStore'
 export interface NoteComment {
   id: string
   noteId: string
@@ -11,7 +12,7 @@ const keyFor = (noteId: string) => `meister-note-comments:${noteId}`
 
 function load(noteId: string): NoteComment[] {
   try {
-    const raw = localStorage.getItem(keyFor(noteId))
+    const raw = storeGet(keyFor(noteId))
     const parsed = raw ? JSON.parse(raw) : []
     return Array.isArray(parsed) ? parsed : []
   } catch {
@@ -21,7 +22,7 @@ function load(noteId: string): NoteComment[] {
 
 function save(noteId: string, comments: NoteComment[]) {
   try {
-    localStorage.setItem(keyFor(noteId), JSON.stringify(comments))
+    storeSet(keyFor(noteId), JSON.stringify(comments))
   } catch {
     /* ignore */
   }

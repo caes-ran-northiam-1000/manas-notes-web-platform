@@ -12,7 +12,7 @@ import {
   Sparkles,
 } from 'lucide-react'
 
-export type RailView = 'home' | 'projects' | 'tasks' | 'reports' | 'ai' | 'notes' | 'maps' | 'trash'
+export type RailView = 'home' | 'projects' | 'tasks' | 'reports' | 'ai' | 'notes' | 'maps' | 'trash' | 'settings'
 
 interface RailItem {
   icon: React.ReactNode

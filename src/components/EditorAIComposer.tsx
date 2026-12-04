@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { SendHorizonal, Sparkles, TextCursorInput } from 'lucide-react'
+import { Sparkles, TextCursorInput } from 'lucide-react'
+import AIComposer from './AIComposer'
 import {
   editScopeInstruction,
   fetchAIProviders,
@@ -13,6 +14,7 @@ import {
 import type { NoteComment } from '../services/noteComments'
 import { emitAIStream } from '../services/aiStream'
 import { cleanAIResponse, markdownToHtml } from '../utils/markdown'
+import { storeGet } from '../services/localStore'
 
 export interface SuggestedEdit {
   id: string
@@ -32,7 +34,7 @@ interface Props {
   onLog: (user: string, assistant: string, provider: string, model: string) => void
 }
 
-const STATE_KEY = 'meister-ai-panel:v2'
+const STATE_KEY = 'manas-ai-panel:v2'
 const uid = () => `edit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
 
 interface PersistedAI {
@@ -42,7 +44,7 @@ interface PersistedAI {
 
 function loadPersisted(): PersistedAI {
   try {
-    const raw = localStorage.getItem(STATE_KEY)
+    const raw = storeGet(STATE_KEY)
     return raw ? (JSON.parse(raw) as PersistedAI) : {}
   } catch {
     return {}
@@ -192,23 +194,13 @@ export default function EditorAIComposer({ noteTitle, comments = [], getText, ge
             Selection attached ×
           </button>
         )}
-        <div className="eai-input">
-          <textarea
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault()
-                void submit()
-              }
-            }}
-            placeholder={providers.length ? 'Ask AI to edit this page…' : 'Loading AI providers…'}
-            rows={2}
-          />
-          <button type="button" className="eai-send" onClick={() => void submit()} disabled={!canSend} aria-label="Send to AI">
-            <SendHorizonal size={17} />
-          </button>
-        </div>
+        <AIComposer
+          value={draft}
+          disabled={!canSend}
+          placeholder={providers.length ? 'Ask AI to edit this page…' : 'Loading AI providers…'}
+          onChange={setDraft}
+          onSubmit={() => void submit()}
+        />
       </div>
       {streamText !== null && (
         <div className="eai-stream-pop" role="status" aria-live="polite">

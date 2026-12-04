@@ -3,6 +3,7 @@ import { SendHorizonal, Sparkles } from 'lucide-react'
 import { fetchAIProviders, sendAIChat } from '../services/ai'
 import { cleanAIResponse } from '../utils/markdown'
 import { renderInline } from '../utils/format'
+import { storeGet, storeSet } from '../services/localStore'
 
 interface ChatMsg {
   id: string
@@ -17,7 +18,7 @@ const uid = () => `m-${Date.now().toString(36)}-${Math.random().toString(36).sli
 
 function loadChat(): ChatMsg[] {
   try {
-    const raw = localStorage.getItem(CHAT_KEY)
+    const raw = storeGet(CHAT_KEY)
     if (raw) {
       const parsed = JSON.parse(raw) as ChatMsg[]
       if (Array.isArray(parsed)) return parsed
@@ -47,7 +48,7 @@ export default function ChatPanel() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(CHAT_KEY, JSON.stringify(messages))
+      storeSet(CHAT_KEY, JSON.stringify(messages))
     } catch {
       /* ignore */
     }
@@ -65,7 +66,7 @@ export default function ChatPanel() {
       const providers = await fetchAIProviders()
       let persisted: { provider?: string; model?: string } = {}
       try {
-        persisted = JSON.parse(localStorage.getItem('meister-ai-panel:v2') || '{}')
+        persisted = JSON.parse(storeGet('manas-ai-panel:v2') || '{}')
       } catch {
         /* ignore */
       }

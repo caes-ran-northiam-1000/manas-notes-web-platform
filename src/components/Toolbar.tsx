@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Type,
   Bold,
@@ -10,6 +10,7 @@ import {
   Highlighter,
   MessageSquare,
 } from 'lucide-react'
+import { toggleInline, toggleMark, createLink, formatBlock, toggleList, insertHorizontalRule, INLINE_TAGS } from '../utils/editorCommands'
 
 interface Props {
   editableRef?: React.RefObject<HTMLDivElement | null>
@@ -17,66 +18,51 @@ interface Props {
   onOpenDiscussion?: () => void
 }
 
-function exec(cmd: string, value?: string) {
-  document.execCommand(cmd, false, value)
-}
-
-function wrapSelection(tag: string, className?: string) {
-  const sel = window.getSelection()
-  if (!sel || sel.isCollapsed || !sel.rangeCount) return
-  const range = sel.getRangeAt(0)
-  const el = document.createElement(tag)
-  if (className) el.className = className
-  try {
-    range.surroundContents(el)
-  } catch {
-    el.appendChild(range.extractContents())
-    range.insertNode(el)
-  }
-  sel.removeAllRanges()
-}
-
-function unwrapSelection(tag: string) {
-  const sel = window.getSelection()
-  if (!sel || !sel.rangeCount) return
-  const node = sel.anchorNode
-  const parent = node?.nodeType === Node.ELEMENT_NODE ? (node as Element) : node?.parentElement
-  const target = parent?.closest(tag)
-  if (target && target.parentNode) {
-    while (target.firstChild) target.parentNode.insertBefore(target.firstChild, target)
-    target.parentNode.removeChild(target)
-  }
+function editorRoot(editableRef?: React.RefObject<HTMLDivElement | null>): HTMLElement | null {
+  return editableRef?.current ?? document.querySelector<HTMLElement>('.editor-body')
 }
 
 export default function Toolbar({ editableRef, onOpenDiscussion }: Props) {
   const [blockOpen, setBlockOpen] = useState(false)
   const [blockLabel, setBlockLabel] = useState('Text')
+  const blockRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!blockOpen) return
+    const onDocClick = (e: MouseEvent) => {
+      if (!blockRef.current?.contains(e.target as Node)) setBlockOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBlockOpen(false)
+    }
+    document.addEventListener('mousedown', onDocClick)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDocClick)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [blockOpen])
 
   const focusEditor = () => {
-    const el = editableRef?.current ?? document.querySelector<HTMLElement>('.editor-body')
-    el?.focus()
+    editorRoot(editableRef)?.focus()
   }
 
-  const applyBlock = (label: string, cmd: string, value?: string) => {
+  const run = (fn: (root: HTMLElement) => void) => {
+    const root = editorRoot(editableRef)
+    if (!root) return
+    fn(root)
+    focusEditor()
+  }
+
+  const applyBlock = (label: string, fn: (root: HTMLElement) => void) => {
     setBlockLabel(label)
     setBlockOpen(false)
-    exec(cmd, value)
-    focusEditor()
+    run(fn)
   }
 
   const addLink = () => {
     const url = window.prompt('Enter URL')
-    if (url) exec('createLink', url)
-    focusEditor()
-  }
-
-  const toggleCode = () => {
-    const sel = window.getSelection()
-    const node = sel?.anchorNode
-    const parent = node?.nodeType === Node.ELEMENT_NODE ? (node as Element) : node?.parentElement
-    if (parent?.closest('code')) unwrapSelection('code')
-    else wrapSelection('code', 'doc-inline-code')
-    focusEditor()
+    if (url) run((root) => createLink(root, url))
   }
 
   const btn = 'toolbar-btn'
@@ -86,12 +72,13 @@ export default function Toolbar({ editableRef, onOpenDiscussion }: Props) {
       className="toolbar"
       role="toolbar"
       aria-label="Formatting"
+      style={blockOpen ? { overflow: 'visible' } : undefined}
       onMouseDown={(e) => {
         const target = e.target as HTMLElement
         if (target.closest('button')) e.preventDefault()
       }}
     >
-      <div className="toolbar-block">
+      <div className="toolbar-block" ref={blockRef}>
         <button
           type="button"
           className={`${btn} toolbar-block__trigger`}
@@ -107,53 +94,59 @@ export default function Toolbar({ editableRef, onOpenDiscussion }: Props) {
         </button>
         {blockOpen && (
           <div className="toolbar-menu" role="menu">
-            <button type="button" role="menuitem" onClick={() => applyBlock('Text', 'formatBlock', 'p')}>
+            <button type="button" role="menuitem" onClick={() => applyBlock('Text', (r) => formatBlock(r, 'p'))}>
               Text
             </button>
-            <button type="button" role="menuitem" onClick={() => applyBlock('Heading 1', 'formatBlock', 'h1')}>
+            <button type="button" role="menuitem" onClick={() => applyBlock('Heading 1', (r) => formatBlock(r, 'h1'))}>
               Heading 1
             </button>
-            <button type="button" role="menuitem" onClick={() => applyBlock('Heading 2', 'formatBlock', 'h2')}>
+            <button type="button" role="menuitem" onClick={() => applyBlock('Heading 2', (r) => formatBlock(r, 'h2'))}>
               Heading 2
             </button>
-            <button type="button" role="menuitem" onClick={() => applyBlock('Heading 3', 'formatBlock', 'h3')}>
+            <button type="button" role="menuitem" onClick={() => applyBlock('Heading 3', (r) => formatBlock(r, 'h3'))}>
               Heading 3
             </button>
-            <button type="button" role="menuitem" onClick={() => applyBlock('Quote', 'formatBlock', 'blockquote')}>
+            <button type="button" role="menuitem" onClick={() => applyBlock('Quote', (r) => formatBlock(r, 'blockquote'))}>
               Quote
             </button>
-            <button type="button" role="menuitem" onClick={() => applyBlock('Code block', 'formatBlock', 'pre')}>
+            <button type="button" role="menuitem" onClick={() => applyBlock('Code block', (r) => formatBlock(r, 'pre'))}>
               Code block
             </button>
-            <button type="button" role="menuitem" onClick={() => applyBlock('Divider', 'insertHorizontalRule')}>
+            <button type="button" role="menuitem" onClick={() => applyBlock('Divider', (r) => insertHorizontalRule(r))}>
               Divider
             </button>
-            <button type="button" role="menuitem" onClick={() => applyBlock('Bulleted list', 'insertUnorderedList')}>
+            <button type="button" role="menuitem" onClick={() => applyBlock('Bulleted list', (r) => toggleList(r, false))}>
               Bulleted list
             </button>
-            <button type="button" role="menuitem" onClick={() => applyBlock('Numbered list', 'insertOrderedList')}>
+            <button type="button" role="menuitem" onClick={() => applyBlock('Numbered list', (r) => toggleList(r, true))}>
               Numbered list
             </button>
           </div>
         )}
       </div>
 
-      <button type="button" className={btn} title="Bold" aria-label="Bold" onMouseDown={(e) => e.preventDefault()} onClick={() => exec('bold')}>
-        <Bold size={18} strokeWidth={1.8} />
-      </button>
-      <button type="button" className={btn} title="Italic" aria-label="Italic" onMouseDown={(e) => e.preventDefault()} onClick={() => exec('italic')}>
-        <Italic size={18} strokeWidth={1.8} />
-      </button>
-      <button type="button" className={btn} title="Underline" aria-label="Underline" onMouseDown={(e) => e.preventDefault()} onClick={() => exec('underline')}>
-        <Underline size={18} strokeWidth={1.8} />
-      </button>
-      <button type="button" className={btn} title="Strikethrough" aria-label="Strikethrough" onMouseDown={(e) => e.preventDefault()} onClick={() => exec('strikeThrough')}>
-        <Strikethrough size={18} strokeWidth={1.8} />
-      </button>
+      {(['bold', 'italic', 'underline', 'strikeThrough'] as const).map((cmd) => {
+        const icons = { bold: Bold, italic: Italic, underline: Underline, strikeThrough: Strikethrough }
+        const Icon = icons[cmd]
+        const label = cmd === 'strikeThrough' ? 'Strikethrough' : cmd[0]!.toUpperCase() + cmd.slice(1)
+        return (
+          <button
+            key={cmd}
+            type="button"
+            className={btn}
+            title={label}
+            aria-label={label}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => run((root) => toggleInline(root, INLINE_TAGS[cmd]!))}
+          >
+            <Icon size={18} strokeWidth={1.8} />
+          </button>
+        )
+      })}
 
       <span className="toolbar-sep" />
 
-      <button type="button" className={btn} title="Code" aria-label="Code" onMouseDown={(e) => e.preventDefault()} onClick={toggleCode}>
+      <button type="button" className={btn} title="Code" aria-label="Code" onMouseDown={(e) => e.preventDefault()} onClick={() => run((root) => toggleInline(root, 'code', 'doc-inline-code'))}>
         <Code size={18} strokeWidth={1.8} />
       </button>
 
@@ -168,10 +161,7 @@ export default function Toolbar({ editableRef, onOpenDiscussion }: Props) {
         title="Highlight"
         aria-label="Highlight"
         onMouseDown={(e) => e.preventDefault()}
-        onClick={() => {
-          exec('hiliteColor', '#FFEA8F')
-          focusEditor()
-        }}
+        onClick={() => run((root) => toggleMark(root))}
       >
         <Highlighter size={18} strokeWidth={1.8} />
       </button>

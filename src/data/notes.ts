@@ -6,6 +6,10 @@ export interface Note {
   pinned?: boolean
   updatedAt?: number
   rev?: number
+  /** Per-note instructions appended to the AI system prompt for this note. */
+  instructions?: string
+  trashed?: boolean
+  trashedAt?: number
 }
 
 export const IMPETUS_HTML = `

@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { X, Flag, Calendar, Tag, MessageSquare, Plus, Trash2 } from 'lucide-react'
+import { X, Flag, Calendar, Tag, MessageSquare, Plus, Trash2, Repeat, FileText } from 'lucide-react'
 import { SECTION_COLORS, type BoardState, type TaskItem, type TaskSection } from '../data/tasks'
 import { renderInline } from '../utils/format'
+import type { Note } from '../data/notes'
 
 interface Props {
   task: TaskItem | null
@@ -9,6 +10,8 @@ interface Props {
   onClose: () => void
   onChange: (id: string, patch: Partial<TaskItem>) => void
   onDelete: (id: string) => void
+  notes?: Note[]
+  onOpenNote?: (id: string) => void
 }
 
 const PRIORITIES: { key: NonNullable<TaskItem['priority']>; label: string; color: string }[] = [
@@ -19,7 +22,14 @@ const PRIORITIES: { key: NonNullable<TaskItem['priority']>; label: string; color
 
 const uid = () => `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
 
-export default function TaskDrawer({ task, board, onClose, onChange, onDelete }: Props) {
+const REPEATS: { key: NonNullable<TaskItem['repeat']>; label: string }[] = [
+  { key: 'daily', label: 'Daily' },
+  { key: 'weekdays', label: 'Weekdays' },
+  { key: 'weekly', label: 'Weekly' },
+  { key: 'monthly', label: 'Monthly' },
+]
+
+export default function TaskDrawer({ task, board, onClose, onChange, onDelete, notes = [], onOpenNote }: Props) {
   const [comment, setComment] = useState('')
   const [comments, setComments] = useState<{ id: string; text: string; ts: number }[]>([])
   const [newItem, setNewItem] = useState('')
@@ -91,6 +101,66 @@ export default function TaskDrawer({ task, board, onClose, onChange, onDelete }:
               onChange={(e) => onChange(task.id, { dueDate: e.target.value || undefined })}
             />
           </div>
+
+          <div className="drawer-field">
+            <Repeat size={15} className="drawer-field__icon" />
+            <span className="drawer-field__label">Repeat</span>
+            <div className="drawer-priority">
+              {REPEATS.map((r) => (
+                <button
+                  key={r.key}
+                  type="button"
+                  className={`drawer-pri${task.repeat === r.key ? ' drawer-pri--active' : ''}`}
+                  onClick={() => onChange(task.id, { repeat: task.repeat === r.key ? undefined : r.key })}
+                >
+                  {r.label}
+                </button>
+              ))}
+              {!task.repeat && <span className="drawer-field__hint">Does not repeat</span>}
+            </div>
+          </div>
+
+          {!task.sourceNoteId && notes.length > 0 && (
+            <div className="drawer-field">
+              <FileText size={15} className="drawer-field__icon" />
+              <span className="drawer-field__label">Link note</span>
+              <select
+                className="drawer-input"
+                value=""
+                onChange={(e) => e.target.value && onChange(task.id, { sourceNoteId: e.target.value })}
+              >
+                <option value="">Choose a note…</option>
+                {notes.map((n) => (
+                  <option key={n.id} value={n.id}>{n.title || 'Untitled'}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {task.sourceNoteId && (() => {
+            const src = notes.find((n) => n.id === task.sourceNoteId)
+            return (
+              <div className="drawer-field">
+                <FileText size={15} className="drawer-field__icon" />
+                <span className="drawer-field__label">From note</span>
+                <button
+                  type="button"
+                  className="drawer-pri drawer-pri--link"
+                  onClick={() => src && onOpenNote?.(src.id)}
+                  disabled={!src}
+                >
+                  {src ? src.title || 'Untitled' : 'Note unavailable'}
+                </button>
+                <button
+                  type="button"
+                  className="drawer-pri"
+                  onClick={() => onChange(task.id, { sourceNoteId: undefined })}
+                >
+                  Unlink
+                </button>
+              </div>
+            )
+          })()}
 
           <div className="drawer-field">
             <Flag size={15} className="drawer-field__icon" />

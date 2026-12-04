@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Flag, CheckSquare, ChevronDown } from 'lucide-react'
 import { SECTION_COLORS, type BoardState, type TaskItem, type TaskSection } from '../../data/tasks'
 import { celebrate } from '../../utils/confetti'
+import { storeGet, storeSet } from '../../services/localStore'
 
 interface Props {
   board: BoardState
@@ -22,6 +23,25 @@ const GROUPS: { key: GroupKey; label: string }[] = [
 ]
 
 const DAY = 86400000
+
+function nextDueDate(due: string, repeat: NonNullable<TaskItem['repeat']>): string {
+  const d = new Date(due + 'T00:00:00')
+  if (repeat === 'daily') d.setDate(d.getDate() + 1)
+  else if (repeat === 'weekdays') {
+    do {
+      d.setDate(d.getDate() + 1)
+    } while (d.getDay() === 0 || d.getDay() === 6)
+  } else if (repeat === 'weekly') d.setDate(d.getDate() + 7)
+  else if (repeat === 'monthly') d.setMonth(d.getMonth() + 1)
+  return d.toISOString().slice(0, 10)
+}
+
+const REPEAT_LABEL: Record<NonNullable<TaskItem['repeat']>, string> = {
+  daily: 'daily',
+  weekdays: 'weekdays',
+  weekly: 'weekly',
+  monthly: 'monthly',
+}
 
 function dayStart(ts: number) {
   const d = new Date(ts)
@@ -76,12 +96,74 @@ export default function AgendaView({ board, onBoardChange, onOpenBoard }: Props)
     return map
   }, [board.tasks, today, mineOnly, activePins])
 
+  // Browser notifications for tasks due today/overdue (once per task per day).
+  useEffect(() => {
+    if (typeof Notification === 'undefined') return
+    const due = board.tasks.filter((t) => {
+      if (t.done || t.trashed || !t.dueDate) return false
+      const g = groupOf(t, today)
+      return g === 'overdue' || g === 'today'
+    })
+    if (!due.length) return
+    const key = `meister-notified:${new Date().toISOString().slice(0, 10)}`
+    let sent: string[] = []
+    try {
+      sent = JSON.parse(storeGet(key) ?? '[]')
+    } catch {
+      /* ignore */
+    }
+    const fresh = due.filter((t) => !sent.includes(t.id))
+    if (!fresh.length) return
+    if (Notification.permission === 'default') void Notification.requestPermission()
+    if (Notification.permission !== 'granted') return
+    for (const t of fresh.slice(0, 5)) {
+      new Notification(t.dueDate! < new Date().toISOString().slice(0, 10) ? 'Task overdue' : 'Task due today', {
+        body: t.title,
+        tag: `task-${t.id}`,
+      })
+    }
+    try {
+      storeSet(key, JSON.stringify([...sent, ...fresh.map((t) => t.id)].slice(-200)))
+    } catch {
+      /* ignore */
+    }
+  }, [board.tasks, today])
+
   const toggle = (id: string) => {
-    if (!board.tasks.find((t) => t.id === id)?.done) celebrate()
-    onBoardChange((b: BoardState) => ({
-      ...b,
-      tasks: b.tasks.map((t: TaskItem) => (t.id === id ? { ...t, done: !t.done, doneAt: !t.done ? Date.now() : undefined, updatedAt: Date.now() } : t)),
-    }))
+    const task = board.tasks.find((t) => t.id === id)
+    if (!task?.done) celebrate()
+    onBoardChange((b: BoardState) => {
+      const next = b.tasks.map((t: TaskItem) => {
+        if (t.id !== id) return t
+        const completing = !t.done
+        // Recurring tasks spawn the next occurrence instead of staying done.
+        if (completing && t.repeat && t.dueDate) {
+          const spawned: TaskItem = {
+            ...t,
+            id: `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            dueDate: nextDueDate(t.dueDate, t.repeat),
+            done: false,
+            doneAt: undefined,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          }
+          return { ...t, done: true, doneAt: Date.now(), updatedAt: Date.now(), _spawn: spawned } as TaskItem & { _spawn?: TaskItem }
+        }
+        return { ...t, done: !t.done, doneAt: completing ? Date.now() : undefined, updatedAt: Date.now() }
+      })
+      const tasks: TaskItem[] = []
+      for (const t of next) {
+        const spawn = (t as TaskItem & { _spawn?: TaskItem })._spawn
+        if (spawn) {
+          const { _spawn, ...rest } = t as TaskItem & { _spawn?: TaskItem }
+          void _spawn
+          tasks.push(rest, spawn)
+        } else {
+          tasks.push(t)
+        }
+      }
+      return { ...b, tasks }
+    })
   }
 
   const toggleCheck = (taskId: string, itemId: string) =>
@@ -136,6 +218,7 @@ export default function AgendaView({ board, onBoardChange, onOpenBoard }: Props)
               </span>
             )}
             {t.tag && <span className="task-tag">{t.tag}</span>}
+            {t.repeat && <span className="task-tag task-tag--repeat">↻ {REPEAT_LABEL[t.repeat]}</span>}
             {t.assignee && <span className="task-avatar">{t.assignee}</span>}
             {t.checklist && t.checklist.length > 0 && (
               <span className="agenda-checklist-count">

@@ -12,7 +12,7 @@ export function celebrate() {
     vx: (Math.random() - 0.5) * 14,
     vy: -Math.random() * 14 - 4,
     s: Math.random() * 8 + 4,
-    c: colors[Math.floor(Math.random() * colors.length)],
+    c: colors[Math.floor(Math.random() * colors.length)] ?? '#fff',
     r: Math.random() * Math.PI,
     vr: (Math.random() - 0.5) * 0.3,
   }))

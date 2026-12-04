@@ -7,7 +7,15 @@ import { listNoteVersions, type NoteVersion } from '../services/noteVersions'
 import { addNoteComment, listNoteComments, resolveNoteComment, type NoteComment } from '../services/noteComments'
 import { clearPresence, heartbeatPresence } from '../services/presence'
 import { markdownToHtml, normalizeEditorHtml } from '../utils/markdown'
+import { sanitizeHtml } from '../utils/sanitize'
 import { highlightCodeBlocks } from '../utils/highlight'
+import { htmlDiff } from '../utils/diff'
+import { htmlToMarkdown } from '../utils/htmlToMarkdown'
+import { formatBlock, toggleList, insertHorizontalRule } from '../utils/editorCommands'
+import { linkifyWikiDom, outgoingLinks, backlinksFor, resolveWikiTarget } from '../services/wikiLinks'
+import { popAIEdit } from '../services/aiEdits'
+import { loadBoard, type TaskItem } from '../data/tasks'
+import { storeGet, storeSet } from '../services/localStore'
 
 interface Props {
   note: Note
@@ -17,6 +25,10 @@ interface Props {
   onOpenAssistant?: () => void
   onOpenDiscussion?: () => void
   onToggleNotes?: () => void
+  allNotes?: Note[]
+  onSelectNote?: (id: string) => void
+  onOpenTask?: (id: string) => void
+  onImportNotes?: (items: { title: string; contentHtml: string }[]) => void
 }
 
 const AI_EDIT_WIDGET_INNER = '<span class="ai-edit-tag">AI</span><button type="button" class="ai-accept" title="Accept">✓</button><button type="button" class="ai-reject" title="Reject">✕</button>'
@@ -33,7 +45,7 @@ function cleanPendingAISection(section: HTMLElement) {
   }
 
   let start = 0
-  while (start < kids.length && /^(UL|OL)$/.test(kids[start].tagName)) start++
+  while (start < kids.length && /^(UL|OL)$/.test(kids[start]!.tagName)) start++
   const removed = kids.slice(0, start).map((child) => child.outerHTML).join('')
   const heading = removed.match(/##\s+([^<\n]+)/)?.[1]?.trim()
   const kept = kids.slice(start).map((child) => child.outerHTML).join('')
@@ -45,7 +57,7 @@ function ensurePendingAISections(root: HTMLElement) {
   root.querySelectorAll<HTMLElement>('section.ai-edit--pending[data-edit-id]').forEach(cleanPendingAISection)
 }
 
-export default function Editor({ note, onTitleChange, onContentChange, onOpenAssistant, onOpenDiscussion, onToggleNotes }: Props) {
+export default function Editor({ note, onTitleChange, onContentChange, onOpenAssistant, onOpenDiscussion, onToggleNotes, allNotes = [], onSelectNote, onOpenTask, onImportNotes }: Props) {
   const bodyRef = useRef<HTMLDivElement>(null)
   const editableRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -56,8 +68,13 @@ export default function Editor({ note, onTitleChange, onContentChange, onOpenAss
   const [versions, setVersions] = useState<NoteVersion[]>([])
   const [comments, setComments] = useState<NoteComment[]>([])
   const [showHistory, setShowHistory] = useState(false)
+  const [diffVersion, setDiffVersion] = useState<NoteVersion | null>(null)
   const [showComments, setShowComments] = useState(false)
+  const [showLinks, setShowLinks] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
+  const [slashQuery, setSlashQuery] = useState<string | null>(null)
+  const [slashIndex, setSlashIndex] = useState(0)
+  const slashBlock = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
     setVersions(listNoteVersions(note.id))
@@ -77,29 +94,44 @@ export default function Editor({ note, onTitleChange, onContentChange, onOpenAss
   useEffect(() => {
     if (loadedFor.current !== note.id && bodyRef.current) {
       const body = bodyRef.current
-      body.innerHTML = note.contentHtml
+      body.innerHTML = sanitizeHtml(note.contentHtml)
       ensurePendingAISections(body)
       loadedFor.current = note.id
+      lastSnapshot.current = body.innerHTML
+      undoStack.current = []
+      redoStack.current = []
+      linkifyWikiDom(body)
       void highlightCodeBlocks(body)
     }
   }, [note.id, note.contentHtml])
 
   const insertHtml = (html: string) => {
+    const safe = sanitizeHtml(html)
     const sel = window.getSelection()
     if (sel && sel.rangeCount) {
       const range = sel.getRangeAt(0)
       range.deleteContents()
       const tmp = document.createElement('div')
-      tmp.innerHTML = html
+      tmp.innerHTML = safe
       const frag = document.createDocumentFragment()
       while (tmp.firstChild) frag.appendChild(tmp.firstChild)
       range.insertNode(frag)
       bodyRef.current?.focus()
     } else if (bodyRef.current) {
-      bodyRef.current.insertAdjacentHTML('beforeend', html)
+      bodyRef.current.insertAdjacentHTML('beforeend', safe)
       bodyRef.current.focus()
     }
   }
+
+  // AI panels dispatch this to insert generated HTML at the caret.
+  useEffect(() => {
+    const onInsert = (e: Event) => {
+      const html = (e as CustomEvent<string>).detail
+      if (typeof html === 'string' && html) insertHtml(html)
+    }
+    window.addEventListener('ai-insert-at-cursor', onInsert)
+    return () => window.removeEventListener('ai-insert-at-cursor', onInsert)
+  })
 
   const looksLikeMarkdown = (text: string) =>
     /^\s*(#{1,6}\s|>\s?|[-*+]\s|\d+[.)]\s|```|\|.*\||(-{3,}|\*{3,}|_{3,})$)/m.test(text)
@@ -146,10 +178,91 @@ export default function Editor({ note, onTitleChange, onContentChange, onOpenAss
     sel.addRange(range)
   }
 
+  // "/" command palette — detects a `/query` at the start of the current block.
+  const detectSlash = () => {
+    const sel = window.getSelection()
+    if (!sel?.isCollapsed || !sel.anchorNode || !bodyRef.current) {
+      setSlashQuery(null)
+      return
+    }
+    const node = sel.anchorNode
+    const block = (node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement)
+      ?.closest('p,div,h1,h2,h3,h4,h5,h6,li,blockquote') as HTMLElement | null
+    if (!block || !bodyRef.current.contains(block) || block.closest('pre,table')) {
+      setSlashQuery(null)
+      return
+    }
+    const text = (block.textContent ?? '').replace(/\u00a0/g, ' ')
+    if (!/^\/[\w-]*$/.test(text)) {
+      setSlashQuery(null)
+      return
+    }
+    slashBlock.current = block
+    setSlashQuery(text.slice(1))
+    setSlashIndex(0)
+  }
+
+  const SLASH_COMMANDS = [
+    { label: 'Text', keywords: 'paragraph plain', apply: (b: HTMLElement) => formatBlock(b, 'p') },
+    { label: 'Heading 1', keywords: 'h1 title', apply: (b: HTMLElement) => formatBlock(b, 'h1') },
+    { label: 'Heading 2', keywords: 'h2', apply: (b: HTMLElement) => formatBlock(b, 'h2') },
+    { label: 'Heading 3', keywords: 'h3', apply: (b: HTMLElement) => formatBlock(b, 'h3') },
+    { label: 'Bulleted list', keywords: 'ul bullet', apply: (b: HTMLElement) => toggleList(b, false) },
+    { label: 'Numbered list', keywords: 'ol', apply: (b: HTMLElement) => toggleList(b, true) },
+    { label: 'Quote', keywords: 'blockquote', apply: (b: HTMLElement) => formatBlock(b, 'blockquote') },
+    { label: 'Code block', keywords: 'pre', apply: (b: HTMLElement) => formatBlock(b, 'pre') },
+    { label: 'Divider', keywords: 'hr rule', apply: () => insertHorizontalRule(bodyRef.current!) },
+  ]
+
+  const slashFiltered = slashQuery == null ? [] :
+    SLASH_COMMANDS.filter((c) =>
+      !slashQuery || c.label.toLowerCase().includes(slashQuery.toLowerCase()) || c.keywords.includes(slashQuery.toLowerCase()),
+    )
+
+  const closeSlash = () => {
+    setSlashQuery(null)
+    slashBlock.current = null
+  }
+
+  const applySlash = (cmd: (b: HTMLElement) => void) => {
+    const block = slashBlock.current
+    const body = bodyRef.current
+    closeSlash()
+    if (!block || !body) return
+    block.textContent = ''
+    const range = document.createRange()
+    range.selectNodeContents(block)
+    range.collapse(true)
+    const sel = window.getSelection()
+    sel?.removeAllRanges()
+    sel?.addRange(range)
+    cmd(block)
+    handleInput()
+  }
+
+  const onBodyKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (slashQuery == null || !slashFiltered.length) return
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      setSlashIndex((i) => (i + 1) % slashFiltered.length)
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      setSlashIndex((i) => (i - 1 + slashFiltered.length) % slashFiltered.length)
+    } else if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault()
+      applySlash(slashFiltered[slashIndex]!.apply)
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      closeSlash()
+    }
+  }
+
   const handleInput = () => {
     convertMarkdownBlock()
+    detectSlash()
     if (saveTimer.current) clearTimeout(saveTimer.current)
     saveTimer.current = setTimeout(() => {
+      snapshot()
       onContentChange(bodyRef.current?.innerHTML ?? '')
     }, 400)
   }
@@ -160,18 +273,7 @@ export default function Editor({ note, onTitleChange, onContentChange, onOpenAss
   }
 
   const exportMd = () => {
-    const text = note.contentHtml
-      .replace(/<\/(p|h[1-6]|li|ul|ol|div)>/gi, '\n')
-      .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<li[^>]*>/gi, '- ')
-      .replace(/<[^>]*>/g, '')
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
-      .replace(/\n{3,}/g, '\n\n')
-      .trim()
+    const text = htmlToMarkdown(note.contentHtml)
     const blob = new Blob([`# ${title || 'Untitled'}\n\n${text}\n`], { type: 'text/markdown' })
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)
@@ -186,7 +288,7 @@ export default function Editor({ note, onTitleChange, onContentChange, onOpenAss
   }
 
   const restoreVersion = (v: NoteVersion) => {
-    if (bodyRef.current) bodyRef.current.innerHTML = v.contentHtml
+    if (bodyRef.current) bodyRef.current.innerHTML = sanitizeHtml(v.contentHtml)
     onTitleChange(v.title)
     onContentChange(v.contentHtml)
     reloadMeta()
@@ -308,6 +410,13 @@ export default function Editor({ note, onTitleChange, onContentChange, onOpenAss
 
   const handleEditorClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement
+    const wiki = target.closest('.wiki-link') as HTMLElement | null
+    if (wiki?.dataset.wiki) {
+      e.preventDefault()
+      const resolved = resolveWikiTarget(allNotes, wiki.dataset.wiki)
+      if (resolved && onSelectNote) onSelectNote(resolved.id)
+      return
+    }
     const accept = target.closest('.ai-accept')
     const reject = target.closest('.ai-reject')
     if (!accept && !reject) {
@@ -337,7 +446,7 @@ export default function Editor({ note, onTitleChange, onContentChange, onOpenAss
 
   const logAIExchange = (user: string, assistant: string, provider: string, model: string) => {
     try {
-      const raw = localStorage.getItem('meister-ai-panel:v2')
+      const raw = storeGet('manas-ai-panel:v2')
       const parsed = raw ? JSON.parse(raw) : {}
       const messages = Array.isArray(parsed.messages) ? parsed.messages : []
       const now = Date.now().toString(36)
@@ -345,15 +454,53 @@ export default function Editor({ note, onTitleChange, onContentChange, onOpenAss
         { id: `log-u-${now}`, role: 'user', text: user },
         { id: `log-a-${now}`, role: 'assistant', text: assistant, provider, model },
       )
-      localStorage.setItem('meister-ai-panel:v2', JSON.stringify({ ...parsed, messages: messages.slice(-80) }))
+      storeSet('manas-ai-panel:v2', JSON.stringify({ ...parsed, messages: messages.slice(-80) }))
     } catch {
       /* ignore */
     }
   }
 
+  // Snapshot-based undo/redo — replaces document.execCommand, which is
+  // deprecated. Snapshots are taken (debounced) on every input.
+  const undoStack = useRef<string[]>([])
+  const redoStack = useRef<string[]>([])
+  const lastSnapshot = useRef('')
+
+  const snapshot = () => {
+    const html = bodyRef.current?.innerHTML ?? ''
+    if (html === lastSnapshot.current) return
+    undoStack.current.push(lastSnapshot.current)
+    if (undoStack.current.length > 100) undoStack.current.shift()
+    redoStack.current = []
+    lastSnapshot.current = html
+  }
+
   const runEditCommand = (command: 'undo' | 'redo') => {
-    editableRef.current?.focus()
-    document.execCommand(command, false)
+    const body = bodyRef.current
+    if (!body) return
+    const stack = command === 'undo' ? undoStack.current : redoStack.current
+    const target = command === 'undo' ? redoStack.current : undoStack.current
+    const html = stack.pop()
+    if (html == null) return
+    target.push(body.innerHTML)
+    body.innerHTML = sanitizeHtml(html)
+    lastSnapshot.current = html
+    handleInput()
+    void highlightCodeBlocks(body)
+  }
+
+  const importInputRef = useRef<HTMLInputElement>(null)
+
+  const importMarkdownFiles = async (files: FileList | null) => {
+    if (!files?.length || !onImportNotes) return
+    const items: { title: string; contentHtml: string }[] = []
+    for (const f of Array.from(files)) {
+      if (!/\.md$/i.test(f.name)) continue
+      const text = await f.text()
+      const title = (f.webkitRelativePath || f.name).replace(/\.md$/i, '').split('/').pop() || 'Imported note'
+      items.push({ title, contentHtml: markdownToHtml(text) })
+    }
+    if (items.length) onImportNotes(items)
   }
 
   const shareNote = async () => {
@@ -432,11 +579,39 @@ export default function Editor({ note, onTitleChange, onContentChange, onOpenAss
               {moreOpen && (
                 <div className="toolbar-menu topbar-menu" role="menu" onMouseDown={(e) => e.preventDefault()}>
                   <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); exportMd() }}>Export Markdown</button>
+                  {onImportNotes && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreOpen(false)
+                        importInputRef.current?.click()
+                      }}
+                    >
+                      Import .md files…
+                    </button>
+                  )}
                   <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); void shareNote() }}>Share</button>
                   <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); runEditCommand('undo') }}>Undo</button>
                   <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); runEditCommand('redo') }}>Redo</button>
                   <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); reloadMeta(); setShowHistory((v) => !v) }}>History{versions.length ? ` (${versions.length})` : ''}</button>
                   <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); reloadMeta(); setShowComments((v) => !v) }}>Comments</button>
+                  <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); reloadMeta(); setShowLinks((v) => !v) }}>Links</button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreOpen(false)
+                      const rec = popAIEdit(note.id)
+                      if (rec && bodyRef.current) {
+                        bodyRef.current.innerHTML = sanitizeHtml(rec.beforeHtml)
+                        linkifyWikiDom(bodyRef.current)
+                        handleInput()
+                      }
+                    }}
+                  >
+                    Undo AI edit
+                  </button>
                 </div>
               )}
             </div>
@@ -476,22 +651,75 @@ export default function Editor({ note, onTitleChange, onContentChange, onOpenAss
             suppressContentEditableWarning
             spellCheck={false}
             onInput={handleInput}
+            onKeyDown={onBodyKeyDown}
             onPaste={handlePaste}
-            onBlur={() => void highlightCodeBlocks(bodyRef.current)}
+            onBlur={() => {
+              linkifyWikiDom(bodyRef.current!)
+              void highlightCodeBlocks(bodyRef.current)
+            }}
             onClick={handleEditorClick}
           />
+          {slashQuery != null && slashFiltered.length > 0 && (
+            <div className="slash-menu" role="listbox" aria-label="Block commands">
+              {slashFiltered.map((c, i) => (
+                <button
+                  key={c.label}
+                  type="button"
+                  role="option"
+                  aria-selected={i === slashIndex}
+                  className={`slash-item${i === slashIndex ? ' slash-item--active' : ''}`}
+                  onMouseDown={(e) => {
+                    e.preventDefault()
+                    applySlash(c.apply)
+                  }}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
+
+      {onImportNotes && (
+        <input
+          ref={importInputRef}
+          type="file"
+          multiple
+          hidden
+          {...{ webkitdirectory: '' } as Record<string, string>}
+          onChange={(e) => {
+            void importMarkdownFiles(e.target.files)
+            e.target.value = ''
+          }}
+        />
+      )}
 
       {showHistory && (
         <div className="editor-panel">
           <div className="editor-panel__head"><strong>Version timeline</strong><button type="button" onClick={() => setShowHistory(false)}>Close</button></div>
           {versions.length ? versions.slice(0, 12).map((v) => (
-            <button key={v.id} type="button" className="editor-panel__row" onClick={() => restoreVersion(v)}>
-              <span>{new Date(v.ts).toLocaleString()}</span>
-              <small>{v.title} · {v.contentHtml.length} chars{v.rev ? ` · rev ${v.rev}` : ''}</small>
-            </button>
+            <div key={v.id} className="editor-panel__row editor-panel__row--diff">
+              <button type="button" className="editor-panel__row-main" onClick={() => setDiffVersion(diffVersion?.id === v.id ? null : v)}>
+                <span>{new Date(v.ts).toLocaleString()}</span>
+                <small>{v.title} · {v.contentHtml.length} chars{v.rev ? ` · rev ${v.rev}` : ''}</small>
+              </button>
+              <button type="button" onClick={() => restoreVersion(v)}>Restore</button>
+            </div>
           )) : <p className="editor-panel__empty">No versions yet — edits are snapshotted automatically.</p>}
+          {diffVersion && (
+            <div className="version-diff">
+              <div className="version-diff__head">
+                <strong>Diff vs current</strong>
+                <button type="button" onClick={() => setDiffVersion(null)}>Close</button>
+              </div>
+              <div className="version-diff__body">
+                {htmlDiff(diffVersion.contentHtml, note.contentHtml).map((row, i) => (
+                  <div key={i} className={`version-diff__row version-diff__row--${row.type}`}>{row.text}</div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -505,6 +733,54 @@ export default function Editor({ note, onTitleChange, onContentChange, onOpenAss
               <button type="button" onClick={() => { resolveNoteComment(note.id, c.id, !c.resolved); reloadMeta() }}>{c.resolved ? 'Reopen' : 'Resolve'}</button>
             </div>
           )) : <p className="editor-panel__empty">Select text and add a comment to anchor feedback.</p>}
+        </div>
+      )}
+
+      {showLinks && (
+        <div className="editor-panel">
+          <div className="editor-panel__head"><strong>Links</strong><button type="button" onClick={() => setShowLinks(false)}>Close</button></div>
+          <p className="editor-panel__empty editor-panel__label">Outgoing</p>
+          {outgoingLinks(allNotes, note).length ? outgoingLinks(allNotes, note).map((l) => (
+            <button
+              key={l.target}
+              type="button"
+              className="editor-panel__row editor-panel__row--link"
+              onClick={() => l.note && onSelectNote?.(l.note.id)}
+            >
+              <span>[[{l.target}]]</span>
+              <small>{l.note ? l.note.title || 'Untitled' : 'not found'}</small>
+            </button>
+          )) : <p className="editor-panel__empty">No [[wiki links]] yet — type [[ to link notes.</p>}
+          <p className="editor-panel__empty editor-panel__label">Backlinks</p>
+          {backlinksFor(allNotes, note).length ? backlinksFor(allNotes, note).map((n) => (
+            <button
+              key={n.id}
+              type="button"
+              className="editor-panel__row editor-panel__row--link"
+              onClick={() => onSelectNote?.(n.id)}
+            >
+              <span>{n.title || 'Untitled'}</span>
+            </button>
+          )) : <p className="editor-panel__empty">No notes link here yet.</p>}
+          {(() => {
+            const linked: TaskItem[] = loadBoard().tasks.filter((t) => t.sourceNoteId === note.id && !t.trashed)
+            if (!linked.length) return null
+            return (
+              <>
+                <p className="editor-panel__empty editor-panel__label">Tasks from this note</p>
+                {linked.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className="editor-panel__row editor-panel__row--link"
+                    onClick={() => onOpenTask?.(t.id)}
+                  >
+                    <span>{t.done ? '✓ ' : ''}{t.title}</span>
+                  </button>
+                ))}
+              </>
+            )
+          })()}
         </div>
       )}
 

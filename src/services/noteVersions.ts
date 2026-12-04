@@ -1,3 +1,4 @@
+import { storeGet, storeSet } from './localStore'
 export interface NoteVersion {
   id: string
   noteId: string
@@ -11,7 +12,7 @@ const keyFor = (noteId: string) => `meister-note-versions:${noteId}`
 
 function load(noteId: string): NoteVersion[] {
   try {
-    const raw = localStorage.getItem(keyFor(noteId))
+    const raw = storeGet(keyFor(noteId))
     const parsed = raw ? JSON.parse(raw) : []
     return Array.isArray(parsed) ? parsed : []
   } catch {
@@ -21,7 +22,7 @@ function load(noteId: string): NoteVersion[] {
 
 function save(noteId: string, versions: NoteVersion[]) {
   try {
-    localStorage.setItem(keyFor(noteId), JSON.stringify(versions.slice(-60)))
+    storeSet(keyFor(noteId), JSON.stringify(versions.slice(-60)))
   } catch {
     /* ignore */
   }

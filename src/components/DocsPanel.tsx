@@ -3,6 +3,8 @@ import { FileText, Plus, ListTodo, Sparkles, Trash2 } from 'lucide-react'
 import type { BoardState } from '../data/tasks'
 import { fetchAIProviders, sendAIChat } from '../services/ai'
 import { cleanAIResponse, markdownToHtml } from '../utils/markdown'
+import { sanitizeHtml } from '../utils/sanitize'
+import { storeGet, storeSet } from '../services/localStore'
 
 interface Doc {
   id: string
@@ -39,7 +41,7 @@ const TEMPLATES: { name: string; desc: string; html: string }[] = [
 
 function loadDocs(): Doc[] {
   try {
-    const raw = localStorage.getItem(DOCS_KEY)
+    const raw = storeGet(DOCS_KEY)
     if (raw) {
       const parsed = JSON.parse(raw) as Doc[]
       if (Array.isArray(parsed)) return parsed
@@ -78,7 +80,7 @@ export default function DocsPanel({ board, onBoardChange, focusDocId }: Props) {
 
   useEffect(() => {
     try {
-      localStorage.setItem(DOCS_KEY, JSON.stringify(docs))
+      storeSet(DOCS_KEY, JSON.stringify(docs))
     } catch {
       /* ignore */
     }
@@ -146,7 +148,7 @@ export default function DocsPanel({ board, onBoardChange, focusDocId }: Props) {
       const providers = await fetchAIProviders()
       let persisted: { provider?: string; model?: string } = {}
       try {
-        persisted = JSON.parse(localStorage.getItem('meister-ai-panel:v2') || '{}')
+        persisted = JSON.parse(storeGet('manas-ai-panel:v2') || '{}')
       } catch {
         /* ignore */
       }
@@ -192,7 +194,7 @@ export default function DocsPanel({ board, onBoardChange, focusDocId }: Props) {
                   {TEMPLATES.map((t) => (
                     <button key={t.name} type="button" onClick={() => newDoc(t.html)}>
                       <strong>{t.name}</strong>
-                      <small dangerouslySetInnerHTML={{ __html: t.desc }} />
+                      <small dangerouslySetInnerHTML={{ __html: sanitizeHtml(t.desc) }} />
                     </button>
                   ))}
                 </div>
@@ -250,8 +252,8 @@ export default function DocsPanel({ board, onBoardChange, focusDocId }: Props) {
               className="editor-body docs-body"
               contentEditable
               suppressContentEditableWarning
-              onBlur={(e) => updateActive({ contentHtml: e.currentTarget.innerHTML })}
-              dangerouslySetInnerHTML={{ __html: active.contentHtml }}
+              onBlur={(e) => updateActive({ contentHtml: sanitizeHtml(e.currentTarget.innerHTML) })}
+              dangerouslySetInnerHTML={{ __html: sanitizeHtml(active.contentHtml) }}
             />
           </>
         ) : (

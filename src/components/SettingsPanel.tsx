@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Bell, Copy, Cpu, FolderOpen, Keyboard, Moon, Palette, Sparkles, Sun, UserRound, X } from 'lucide-react'
 import { fetchAIProviders, loadAIStyle, loadFallbackEnabled, loadPresets, saveAIStyle, saveFallbackEnabled, type AIProvider } from '../services/ai'
+import { storeGet, storeSet } from '../services/localStore'
 
 interface Props {
   open: boolean
@@ -24,17 +25,17 @@ const THEME_KEY = 'meister-theme:v1'
 
 function loadAccent(): string {
   try {
-    const raw = localStorage.getItem(SETTINGS_KEY)
+    const raw = storeGet(SETTINGS_KEY)
     const parsed = raw ? JSON.parse(raw) : {}
-    return ACCENTS.some((a) => a.value === parsed.accent) ? parsed.accent : ACCENTS[0].value
+    return ACCENTS.some((a) => a.value === parsed.accent) ? parsed.accent : ACCENTS[0]!.value
   } catch {
-    return ACCENTS[0].value
+    return ACCENTS[0]!.value
   }
 }
 
 function loadTheme(): 'light' | 'dark' {
   try {
-    return localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light'
+    return storeGet(THEME_KEY) === 'dark' ? 'dark' : 'light'
   } catch {
     return 'light'
   }
@@ -52,9 +53,9 @@ export default function SettingsPanel({ open, onClose, room, noteCount, syncStat
     document.documentElement.style.setProperty('--accent', accent)
     document.documentElement.style.setProperty('--accent-dark', accent)
     try {
-      const raw = localStorage.getItem(SETTINGS_KEY)
+      const raw = storeGet(SETTINGS_KEY)
       const parsed = raw ? JSON.parse(raw) : {}
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...parsed, accent }))
+      storeSet(SETTINGS_KEY, JSON.stringify({ ...parsed, accent }))
     } catch {
       /* ignore */
     }
@@ -63,7 +64,7 @@ export default function SettingsPanel({ open, onClose, room, noteCount, syncStat
   useEffect(() => {
     document.documentElement.dataset.theme = theme
     try {
-      localStorage.setItem(THEME_KEY, theme)
+      storeSet(THEME_KEY, theme)
     } catch {
       /* ignore */
     }

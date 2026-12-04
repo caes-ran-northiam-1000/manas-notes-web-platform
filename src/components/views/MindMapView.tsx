@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Plus } from 'lucide-react'
+import { storeGet, storeSet } from '../../services/localStore'
 
 interface Branch {
   id: string
@@ -22,7 +23,7 @@ const COLORS = ['#1891ff', '#8b5cf6', '#0e9e9b', '#f97316', '#ec4899', '#12b23a'
 
 function loadMap(): { branches?: Branch[]; rootTitle?: string } {
   try {
-    const raw = localStorage.getItem(MM_KEY)
+    const raw = storeGet(MM_KEY)
     return raw ? (JSON.parse(raw) as { branches?: Branch[]; rootTitle?: string }) : {}
   } catch {
     return {}
@@ -36,7 +37,7 @@ export default function MindMapView() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(MM_KEY, JSON.stringify({ branches, rootTitle }))
+      storeSet(MM_KEY, JSON.stringify({ branches, rootTitle }))
     } catch {
       /* ignore */
     }
@@ -60,7 +61,7 @@ export default function MindMapView() {
       {
         id: `b-${Date.now().toString(36)}`,
         title: title.trim(),
-        color: COLORS[bs.length % COLORS.length],
+        color: COLORS[bs.length % COLORS.length] ?? '#888',
         side: leftCount <= rightCount ? 'left' : 'right',
         children: [],
       },

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { SendHorizonal } from 'lucide-react'
 import { editScopeInstruction, fetchAIProviders, loadAIStyle, loadEditScope, saveEditScope, sendAIChat, type AIProvider, type EditScope } from '../services/ai'
 import type { BoardState, TaskItem } from '../data/tasks'
+import { storeGet, storeSet } from '../services/localStore'
 
 interface Props {
   board: BoardState
@@ -13,11 +14,11 @@ type TaskOp =
   | { type: 'update' | 'move'; id?: string; titleMatch?: string; patch?: Partial<TaskItem>; sectionId?: string }
   | { type: 'complete' | 'delete'; id?: string; titleMatch?: string }
 
-const STATE_KEY = 'meister-ai-panel:v2'
+const STATE_KEY = 'manas-ai-panel:v2'
 
 function loadPersisted(): { provider?: string; model?: string } {
   try {
-    const raw = localStorage.getItem(STATE_KEY)
+    const raw = storeGet(STATE_KEY)
     return raw ? JSON.parse(raw) : {}
   } catch {
     return {}
@@ -174,7 +175,7 @@ export default function TaskAIComposer({ board, onBoardChange }: Props) {
       })
       setResult(`Applied ${applied} task operation${applied === 1 ? '' : 's'}.`)
       try {
-        const raw = localStorage.getItem(STATE_KEY)
+        const raw = storeGet(STATE_KEY)
         const parsed = raw ? JSON.parse(raw) : {}
         const messages = Array.isArray(parsed.messages) ? parsed.messages : []
         const now = Date.now().toString(36)
@@ -182,7 +183,7 @@ export default function TaskAIComposer({ board, onBoardChange }: Props) {
           { id: `task-u-${now}`, role: 'user', text: `Tasks: ${command}` },
           { id: `task-a-${now}`, role: 'assistant', text: res.response ?? '', provider: res.provider ?? provider, model: res.model ?? model },
         )
-        localStorage.setItem(STATE_KEY, JSON.stringify({ ...parsed, messages: messages.slice(-80) }))
+        storeSet(STATE_KEY, JSON.stringify({ ...parsed, messages: messages.slice(-80) }))
       } catch {
         /* ignore */
       }

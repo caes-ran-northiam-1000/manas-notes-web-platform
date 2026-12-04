@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Copy, GitBranch, MoreHorizontal, Paperclip, RotateCcw, Sparkles, ThumbsDown, ThumbsUp, Trash2, X } from 'lucide-react'
 import AIComposer from './AIComposer'
-import ModelSelector from './ModelSelector'
 import {
   editScopeInstruction,
   fetchAIProviders,
@@ -11,6 +10,7 @@ import {
   loadPresets,
   saveEditScope,
   saveFallbackEnabled,
+  loadAIEngine,
   saveAIEngine,
   savePresets,
   sendAIAction,
@@ -23,8 +23,12 @@ import {
   type AIPreset,
   type EditScope,
 } from '../services/ai'
+import { addNoteComment } from '../services/noteComments'
+import { recordAIEdit } from '../services/aiEdits'
 import { onAIStream } from '../services/aiStream'
 import { cleanAIResponse, markdownToHtml } from '../utils/markdown'
+import { sanitizeHtml } from '../utils/sanitize'
+import { storeGet, storeSet } from '../services/localStore'
 
 interface ReviewResult {
   provider: string
@@ -48,15 +52,6 @@ interface ChatMessage {
   meta?: Record<string, unknown>
 }
 
-interface PendingDiff {
-  id: string
-  title: string
-  beforeHtml: string
-  afterHtml: string
-  previewHtml: string
-  mode: 'append' | 'replace'
-}
-
 interface Branch {
   id: string
   label: string
@@ -71,13 +66,14 @@ interface Props {
   onReplace: (html: string) => void
   onCreateNote: (title: string, contentHtml: string) => void
   storageKey?: string
+  noteId?: string
   onMessagesChange?: (messages: ChatMessage[]) => void
   onOpenFullPage?: () => void
   contextExtras?: { title: string; content: string }[]
 }
 
-const STATE_KEY = 'meister-ai-panel:v2'
-const BRANCHES_KEY = 'meister-ai-branches:v1'
+const STATE_KEY = 'manas-ai-panel:v2'
+const BRANCHES_KEY = 'manas-ai-branches:v1'
 const uid = () => `ai-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
@@ -94,7 +90,7 @@ interface PersistedState {
 
 function loadState(key = STATE_KEY): PersistedState {
   try {
-    const raw = localStorage.getItem(key)
+    const raw = storeGet(key)
     return raw ? (JSON.parse(raw) as PersistedState) : {}
   } catch {
     return {}
@@ -103,7 +99,7 @@ function loadState(key = STATE_KEY): PersistedState {
 
 function loadBranches(): Branch[] {
   try {
-    const raw = localStorage.getItem(BRANCHES_KEY)
+    const raw = storeGet(BRANCHES_KEY)
     const parsed = raw ? JSON.parse(raw) : []
     return Array.isArray(parsed) ? parsed : []
   } catch {
@@ -130,13 +126,16 @@ const SLASH_ACTIONS: Record<string, AIActionName> = {
   tag: 'tags',
   outline: 'outline',
   rewrite: 'rewrite',
+  verify: 'verify',
+  critique: 'critique',
 }
 
-export default function AIPanel({ context, currentHtml = '', onInsert, onReplace, onCreateNote, storageKey = STATE_KEY, onMessagesChange, onOpenFullPage, contextExtras }: Props) {
+export default function AIPanel({ context, currentHtml = '', onInsert, onReplace, onCreateNote, storageKey = STATE_KEY, noteId, onMessagesChange, onOpenFullPage, contextExtras }: Props) {
   const persisted = useMemo(() => loadState(storageKey), [storageKey])
+  const engine = useMemo(loadAIEngine, [])
   const [providers, setProviders] = useState<AIProvider[]>([])
-  const [provider, setProvider] = useState(persisted.provider ?? 'openai')
-  const [model, setModel] = useState(persisted.model ?? '')
+  const [provider, setProvider] = useState(engine.provider ?? persisted.provider ?? 'openai')
+  const [model, setModel] = useState(engine.model ?? persisted.model ?? '')
   const [includeContext, setIncludeContext] = useState(persisted.includeContext ?? true)
   const [thinking, setThinking] = useState(persisted.thinking ?? false)
   const [webSearch, setWebSearch] = useState(persisted.webSearch ?? false)
@@ -147,20 +146,21 @@ export default function AIPanel({ context, currentHtml = '', onInsert, onReplace
   const [messages, setMessages] = useState<ChatMessage[]>(persisted.messages ?? [])
   const [draft, setDraft] = useState(() => {
     try {
-      return localStorage.getItem(`${storageKey}:draft`) ?? ''
+      return storeGet(`${storageKey}:draft`) ?? ''
     } catch {
       return ''
     }
   })
   const [loading, setLoading] = useState(false)
+  const [streaming, setStreaming] = useState(false)
   const [configError, setConfigError] = useState('')
   const [presets, setPresets] = useState<AIPreset[]>(loadPresets)
   const [fallback, setFallback] = useState(loadFallbackEnabled)
-  const [pendingDiff, setPendingDiff] = useState<PendingDiff | null>(null)
   const [branches, setBranches] = useState<Branch[]>(loadBranches)
   const [selectedBranch, setSelectedBranch] = useState('')
   const [comparing, setComparing] = useState(false)
   const streamingId = useRef<string | null>(null)
+  const streamAbort = useRef<AbortController | null>(null)
   const streamAcc = useRef<Map<string, { assistantId: string; acc: string; raf: number | null }>>(new Map())
   const [menuOpen, setMenuOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -197,7 +197,7 @@ export default function AIPanel({ context, currentHtml = '', onInsert, onReplace
 
   useEffect(() => {
     try {
-      localStorage.setItem(storageKey, JSON.stringify({ provider, model, includeContext, thinking, webSearch, messages: messages.slice(-80) }))
+      storeSet(storageKey, JSON.stringify({ provider, model, includeContext, thinking, webSearch, messages: messages.slice(-80) }))
       onMessagesChange?.(messages)
     } catch {
       /* ignore */
@@ -206,7 +206,7 @@ export default function AIPanel({ context, currentHtml = '', onInsert, onReplace
 
   useEffect(() => {
     try {
-      localStorage.setItem(`${storageKey}:draft`, draft)
+      storeSet(`${storageKey}:draft`, draft)
     } catch {
       /* ignore */
     }
@@ -219,7 +219,7 @@ export default function AIPanel({ context, currentHtml = '', onInsert, onReplace
 
   useEffect(() => {
     try {
-      localStorage.setItem(BRANCHES_KEY, JSON.stringify(branches.slice(-20)))
+      storeSet(BRANCHES_KEY, JSON.stringify(branches.slice(-20)))
     } catch {
       /* ignore */
     }
@@ -288,11 +288,15 @@ export default function AIPanel({ context, currentHtml = '', onInsert, onReplace
       let acc = ''
       const streamId = pushMessage({ role: 'assistant', text: '', provider, model, prompt: message })
       streamingId.current = streamId
+      streamAbort.current = new AbortController()
+      setStreaming(true)
       const result = await streamAIChat(payload, (delta) => {
         acc += delta
         updateMessage(streamId, { text: acc })
-      })
+      }, streamAbort.current?.signal)
       streamingId.current = null
+      streamAbort.current = null
+      setStreaming(false)
       if (result.success) {
         updateMessage(streamId, { text: result.response ?? acc, provider: result.provider ?? provider, model: result.model ?? model })
         return result.response ?? acc
@@ -301,7 +305,9 @@ export default function AIPanel({ context, currentHtml = '', onInsert, onReplace
     }
     const result = await sendAIChat(payload)
     if (!result.success) throw new Error(result.error || 'AI request failed.')
-    return result.response ?? ''
+    const text = result.response ?? ''
+    pushMessage({ role: 'assistant', text, provider: result.provider ?? provider, model: result.model ?? model, prompt: message })
+    return text
   }
 
   const runWithFallback = async <T,>(fn: () => Promise<T>): Promise<T> => {
@@ -336,16 +342,16 @@ export default function AIPanel({ context, currentHtml = '', onInsert, onReplace
     setDraft('')
     const slash = message.match(/^\/([a-z-]+)(?:\s+([\s\S]*))?$/i)
     if (slash) {
-      const action = SLASH_ACTIONS[slash[1].toLowerCase()]
+      const action = SLASH_ACTIONS[slash[1]!.toLowerCase()]
       if (action) {
         await runAction(action, slash[2] ?? '', message)
         return
       }
-      if (slash[1].toLowerCase() === 'note') {
+      if (slash[1]!.toLowerCase() === 'note') {
         await generateNote(slash[2] || message)
         return
       }
-      if (slash[1].toLowerCase() === 'compare') {
+      if (slash[1]!.toLowerCase() === 'compare') {
         await compareModels(slash[2] || 'Compare approaches to this note.', message)
         return
       }
@@ -395,7 +401,37 @@ export default function AIPanel({ context, currentHtml = '', onInsert, onReplace
         text = tasks.length ? tasks.map((t) => `- ${asRecord(t).title ?? t}`).join('\n') : 'No tasks found.'
       } else if (action === 'tags') text = textList(data.tags).join(', ') || 'No tags found.'
       else if (action === 'outline') text = textList(data.outline).map((x) => `- ${x}`).join('\n') || 'No outline found.'
-      else text = String(data.text ?? JSON.stringify(data))
+      else if (action === 'verify') {
+        const claims = Array.isArray(data.claims) ? data.claims : []
+        text = claims.length
+          ? claims.map((c) => `- ${asRecord(c).claim ?? c}${asRecord(c).needsSource ? ' ⚠ needs source' : ''}`).join('\n')
+          : 'No claims flagged.'
+        if (noteId) {
+          const body = (context?.content ?? '').toLowerCase()
+          for (const c of claims.slice(0, 20)) {
+            const rec = asRecord(c)
+            const quote = String(rec.location || rec.claim || '').trim()
+            if (quote && body.includes(quote.toLowerCase().slice(0, 60))) {
+              addNoteComment(noteId, quote.slice(0, 300), `Verify: ${String(rec.claim ?? '')}`.slice(0, 500))
+            }
+          }
+        }
+      } else if (action === 'critique') {
+        const comments = Array.isArray(data.comments) ? data.comments : []
+        text = comments.length
+          ? comments.map((c) => `- “${asRecord(c).quote ?? ''}” — ${asRecord(c).issue ?? ''}${asRecord(c).suggestion ? ` → ${asRecord(c).suggestion}` : ''}`).join('\n')
+          : 'No issues found.'
+        if (noteId) {
+          const body = (context?.content ?? '').toLowerCase()
+          for (const c of comments.slice(0, 20)) {
+            const rec = asRecord(c)
+            const quote = String(rec.quote || '').trim()
+            if (quote && body.includes(quote.toLowerCase().slice(0, 60))) {
+              addNoteComment(noteId, quote.slice(0, 300), `${String(rec.issue ?? '')}${rec.suggestion ? ` → ${String(rec.suggestion)}` : ''}`.slice(0, 500))
+            }
+          }
+        }
+      } else text = String(data.text ?? JSON.stringify(data))
       pushMessage({ role: 'assistant', text, provider: result.provider ?? provider, model: result.model ?? model, action, prompt, meta: data })
       if (action === 'rewrite' && text.trim() && currentHtml) {
         insertResponse(text, { provider: result.provider ?? provider, model: result.model ?? model }, 'replace')
@@ -411,23 +447,14 @@ export default function AIPanel({ context, currentHtml = '', onInsert, onReplace
     const stamp = new Date().toISOString()
     const badge = `<div class="ai-badge" data-provider="${meta?.provider ?? provider}" data-model="${meta?.model ?? model}" data-time="${stamp}">AI · ${meta?.provider ?? provider} · ${meta?.model ?? model} · ${new Date(stamp).toLocaleString()}</div>`
     const section = `<section class="ai-generated">${badge}${markdownToHtml(cleanAIResponse(text))}</section>`
-    setPendingDiff({
-      id: uid(),
-      title: mode === 'replace' ? 'Rewrite note' : 'Insert AI response',
-      beforeHtml: currentHtml,
-      afterHtml: mode === 'replace' ? section : `${currentHtml}${section}`,
-      previewHtml: section,
-      mode,
-    })
+    const beforeHtml = currentHtml
+    const afterHtml = mode === 'replace' ? section : `${currentHtml}${section}`
+    // Auto-accept: apply immediately. The edit is recorded for "Undo AI edit".
+    if (noteId) recordAIEdit(noteId, beforeHtml, afterHtml)
+    if (mode === 'replace') onReplace(afterHtml)
+    else onInsert(afterHtml.slice(beforeHtml.length))
   }
 
-
-  const acceptDiff = () => {
-    if (!pendingDiff) return
-    if (pendingDiff.mode === 'replace') onReplace(pendingDiff.afterHtml)
-    else onInsert(pendingDiff.afterHtml.slice(pendingDiff.beforeHtml.length))
-    setPendingDiff(null)
-  }
 
   const regenerate = async (msg: ChatMessage) => {
     const prompt = msg.prompt ?? msg.text
@@ -574,22 +601,17 @@ export default function AIPanel({ context, currentHtml = '', onInsert, onReplace
           <Sparkles size={16} />
           <div>
             <strong>Assistant</strong>
-            <span>{activeProvider ? `${activeProvider.label}${model ? ` · ${model}` : ''}` : 'No engine selected'}</span>
+            {activeProvider ? (
+              <>
+                <span className="ai-head__row">{activeProvider.label}</span>
+                {model && <span className="ai-head__row ai-head__row--model">{model}</span>}
+              </>
+            ) : (
+              <span>No engine selected</span>
+            )}
           </div>
         </div>
         <div className="ai-head__actions">
-          <ModelSelector
-            providers={providers}
-            provider={provider}
-            model={model}
-            loading={loading}
-            onProviderChange={(id) => {
-              const next = providers.find((p) => p.id === id)
-              setProvider(id)
-              setModel(next?.models[0] ?? '')
-            }}
-            onModelChange={setModel}
-          />
           <div className="ai-menu-wrap" ref={menuRef}>
             <button type="button" className="ai-icon-btn" onClick={() => setMenuOpen((v) => !v)} aria-label="Assistant options" aria-expanded={menuOpen}>
               <MoreHorizontal size={18} />
@@ -682,18 +704,6 @@ export default function AIPanel({ context, currentHtml = '', onInsert, onReplace
         <p className="ai-error">{activeProvider.label} is unavailable{activeProvider.error ? `: ${activeProvider.error}` : '.'}</p>
       )}
 
-      {pendingDiff && (
-        <div className="ai-diff">
-          <div className="ai-diff__head">
-            <strong>{pendingDiff.title}</strong>
-            <div>
-              <button type="button" onClick={acceptDiff}>Accept</button>
-              <button type="button" onClick={() => setPendingDiff(null)}>Reject</button>
-            </div>
-          </div>
-          <div className="ai-diff__preview" dangerouslySetInnerHTML={{ __html: pendingDiff.previewHtml }} />
-        </div>
-      )}
 
       <div className="ai-log" ref={logRef}>
         {!messages.length && (
@@ -717,7 +727,7 @@ export default function AIPanel({ context, currentHtml = '', onInsert, onReplace
                 ))}
               </div>
             ) : m.role === 'assistant' ? (
-              <div className="ai-msg-md" dangerouslySetInnerHTML={{ __html: markdownToHtml(m.text) }} />
+              <div className="ai-msg-md" dangerouslySetInnerHTML={{ __html: sanitizeHtml(markdownToHtml(m.text)) }} />
             ) : (
               <p>{m.text}</p>
             )}
@@ -725,23 +735,27 @@ export default function AIPanel({ context, currentHtml = '', onInsert, onReplace
               <div className="ai-msg-actions">
                 <button
                   type="button"
-                  className="ai-insert"
+                  className="ai-icon-btn"
+                  title="Copy"
+                  aria-label="Copy message"
                   onClick={(e) => {
                     void navigator.clipboard?.writeText(m.text)
                     const btn = e.currentTarget
-                    btn.textContent = 'Copied'
+                    btn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>'
+                    btn.classList.add('ai-icon-btn--ok')
                     setTimeout(() => {
-                      btn.textContent = 'Copy'
+                      btn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>'
+                      btn.classList.remove('ai-icon-btn--ok')
                     }, 1200)
                   }}
                 >
-                  <Copy size={12} /> Copy
+                  <Copy size={13} />
                 </button>
                 {m.role === 'assistant' && !m.error && (
                   <>
                     <button
                       type="button"
-                      className={`ai-insert${m.rating === 'up' ? ' ai-insert--on' : ''}`}
+                      className={`ai-icon-btn${m.rating === 'up' ? ' ai-icon-btn--on' : ''}`}
                       title="Good response"
                       onClick={() => updateMessage(m.id, { rating: m.rating === 'up' ? undefined : 'up' })}
                     >
@@ -749,7 +763,7 @@ export default function AIPanel({ context, currentHtml = '', onInsert, onReplace
                     </button>
                     <button
                       type="button"
-                      className={`ai-insert${m.rating === 'down' ? ' ai-insert--on' : ''}`}
+                      className={`ai-icon-btn${m.rating === 'down' ? ' ai-icon-btn--on' : ''}`}
                       title="Bad response"
                       onClick={() => updateMessage(m.id, { rating: m.rating === 'down' ? undefined : 'down' })}
                     >
@@ -758,15 +772,35 @@ export default function AIPanel({ context, currentHtml = '', onInsert, onReplace
                   </>
                 )}
                 {m.role === 'assistant' && !m.error && context?.content && <button type="button" className="ai-insert" onClick={() => insertResponse(m.text, m)}>Diff & insert</button>}
+                {m.role === 'assistant' && !m.error && context?.content && (
+                  <button
+                    type="button"
+                    className="ai-insert"
+                    title="Insert at cursor"
+                    onClick={() => {
+                      const stamp = new Date().toISOString()
+                      const badge = `<div class="ai-badge" data-provider="${m.provider ?? provider}" data-model="${m.model ?? model}" data-time="${stamp}">AI · ${m.provider ?? provider} · ${m.model ?? model} · ${new Date(stamp).toLocaleString()}</div>`
+                      window.dispatchEvent(new CustomEvent('ai-insert-at-cursor', { detail: `<section class="ai-generated">${badge}${markdownToHtml(cleanAIResponse(m.text))}</section>` }))
+                    }}
+                  >
+                    At cursor
+                  </button>
+                )}
                 {m.role === 'assistant' && !m.error && <button type="button" className="ai-insert" onClick={() => regenerate(m)} disabled={loading}>Regenerate</button>}
-                <button type="button" className="ai-insert" onClick={() => setMessages((ms) => ms.filter((x) => x.id !== m.id))}>
-                  <Trash2 size={12} /> Delete
+                <button
+                  type="button"
+                  className="ai-icon-btn ai-icon-btn--danger"
+                  title="Delete message"
+                  aria-label="Delete message"
+                  onClick={() => setMessages((ms) => ms.filter((x) => x.id !== m.id))}
+                >
+                  <Trash2 size={13} />
                 </button>
               </div>
             )}
           </div>
         ))}
-        {loading && !streamingId.current && <div className="dock-msg dock-msg--assistant"><span>AI</span><p>Thinking…</p></div>}
+        {loading && !streaming && <div className="dock-msg dock-msg--assistant"><span>AI</span><p>Thinking…</p></div>}
       </div>
 
       {(files.length > 0 || (contextExtras?.length ?? 0) > 0) && (
@@ -786,7 +820,20 @@ export default function AIPanel({ context, currentHtml = '', onInsert, onReplace
           ))}
         </div>
       )}
-      <AIComposer value={draft} disabled={!canSend && !comparing} onChange={setDraft} onSubmit={() => send()} />
+      <div className="ai-composer-wrap">
+        <AIComposer value={draft} disabled={!canSend && !comparing} onChange={setDraft} onSubmit={() => send()} />
+        {streaming && (
+          <button
+            type="button"
+            className="ai-stop"
+            onClick={() => streamAbort.current?.abort()}
+            aria-label="Stop generating"
+            title="Stop generating"
+          >
+            ■
+          </button>
+        )}
+      </div>
     </div>
   )
 }

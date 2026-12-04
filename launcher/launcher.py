@@ -34,6 +34,11 @@ from PySide6.QtWidgets import (
 from meis_shell_v4 import run_widget
 
 ENV_PATH = ROOT / ".env"
+KEYRING_SERVICE = "manas-notes-2026"
+try:
+    import keyring  # type: ignore
+except Exception:  # keyring not installed — fall back to .env
+    keyring = None  # type: ignore
 BACKEND_PORT = 8787
 FRONTEND_PORTS = [5180, 5181, 5182, 5183]
 ENV_KEYS = [
@@ -71,9 +76,43 @@ def read_env_file() -> str:
         return ""
 
 
+def secret_get(key: str) -> str:
+    """Read a secret: OS keychain first, .env fallback."""
+    if keyring is not None:
+        try:
+            value = keyring.get_password(KEYRING_SERVICE, key)
+            if value:
+                return value
+        except Exception:
+            pass
+    return parse_env(read_env_file()).get(key, "")
+
+
+def secret_set(key: str, value: str) -> bool:
+    if keyring is None:
+        return False
+    try:
+        keyring.set_password(KEYRING_SERVICE, key, value)
+        return True
+    except Exception:
+        return False
+
+
+def secret_delete(key: str) -> None:
+    if keyring is None:
+        return
+    try:
+        keyring.delete_password(KEYRING_SERVICE, key)
+    except Exception:
+        pass
+
+
 def env_configured() -> dict[str, bool]:
     env = parse_env(read_env_file())
-    return {key: bool(env.get(key)) for key, _label, _secret in ENV_KEYS}
+    out = {}
+    for key, _label, secret in ENV_KEYS:
+        out[key] = bool(secret_get(key)) if secret else bool(env.get(key))
+    return out
 
 
 def update_env_file(updates: dict[str, str | None]) -> None:
@@ -89,16 +128,37 @@ def update_env_file(updates: dict[str, str | None]) -> None:
                 seen.add(key)
                 if key in updates:
                     value = updates[key]
+                    # Secrets live in the OS keychain, not plain .env.
+                    if key in SECRET_KEYS:
+                        if value:
+                            secret_set(key, value)
+                        else:
+                            secret_delete(key)
+                        continue
                     if value:
                         safe = f'"{value}"' if any(ch in value for ch in " #") else value
                         out.append(f"{key}={safe}")
                     continue
         out.append(line)
-    for key, _label, _secret in ENV_KEYS:
+    for key, _label, secret in ENV_KEYS:
         if key in updates and key not in seen and updates[key]:
             value = updates[key]
+            if key in SECRET_KEYS:
+                secret_set(key, value)
+                continue
             safe = f'"{value}"' if any(ch in value for ch in " #") else value
             out.append(f"{key}={safe}")
+    # Scrub legacy plaintext secrets from .env once they're in the keychain.
+    if keyring is not None:
+        scrubbed: list[str] = []
+        for line in out:
+            stripped = line.strip()
+            if stripped and not stripped.startswith("#") and "=" in stripped:
+                k = stripped.split("=", 1)[0].strip()
+                if k in SECRET_KEYS and secret_get(k):
+                    continue
+            scrubbed.append(line)
+        out = scrubbed
     ENV_PATH.write_text("\n".join(out).rstrip() + "\n")
     try:
         ENV_PATH.chmod(0o600)
@@ -132,11 +192,40 @@ def check_frontend() -> dict:
 
 
 def port_pids(port: int) -> list[int]:
+    """PIDs listening on `port` — cross-platform (lsof / psutil / netstat)."""
+    # 1) psutil (preferred, works everywhere psutil is installed)
     try:
-        out = subprocess.check_output(["lsof", "-ti", f":{port}"], text=True)
-        return [int(x) for x in out.split() if x.isdigit()]
+        import psutil  # type: ignore
+
+        pids = []
+        for conn in psutil.net_connections(kind="inet"):
+            if conn.laddr and conn.laddr.port == port and conn.pid:
+                pids.append(conn.pid)
+        if pids:
+            return sorted(set(pids))
     except Exception:
-        return []
+        pass
+    # 2) lsof (macOS/Linux)
+    if shutil.which("lsof"):
+        try:
+            out = subprocess.check_output(["lsof", "-ti", f":{port}"], text=True)
+            return [int(x) for x in out.split() if x.isdigit()]
+        except Exception:
+            pass
+    # 3) netstat (Windows fallback)
+    if shutil.which("netstat"):
+        try:
+            out = subprocess.check_output(["netstat", "-ano"], text=True)
+            pids = []
+            for line in out.splitlines():
+                parts = line.split()
+                if len(parts) >= 5 and f":{port}" in parts[1] and parts[0].upper().startswith("TCP"):
+                    if parts[-1].isdigit():
+                        pids.append(int(parts[-1]))
+            return sorted(set(pids))
+        except Exception:
+            pass
+    return []
 
 
 class LauncherWidget(QWidget):
@@ -322,9 +411,21 @@ class LauncherWidget(QWidget):
         self.frontend_url.setText(f["url"])
 
     def _spawn(self, key: str, cmd: list[str]) -> None:
+        # Inject keychain secrets into the child env — the server reads
+        # process.env first, so these win over any plaintext .env leftovers.
+        env = dict(os.environ)
+        if keyring is not None:
+            for k in SECRET_KEYS:
+                try:
+                    v = keyring.get_password(KEYRING_SERVICE, k)
+                    if v:
+                        env[k] = v
+                except Exception:
+                    pass
         proc = subprocess.Popen(
             cmd,
             cwd=ROOT,
+            env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,

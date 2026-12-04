@@ -2,20 +2,21 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUpRight,
   BarChart3,
-  CalendarDays,
-  CheckCircle2,
   FileText,
   FolderKanban,
-  History,
   Home,
+  CalendarDays,
+  CheckCircle2,
+  History,
   Info,
   ListChecks,
+  Search,
+  Settings,
+  Share2,
+  Trash2,
   MessageSquare,
   MoreHorizontal,
-  Search,
-  Share2,
   Sparkles,
-  Trash2,
   Users,
 } from 'lucide-react'
 import ChatPanel from './ChatPanel'
@@ -25,6 +26,8 @@ import type { Note } from '../data/notes'
 import type { BoardState, TaskItem } from '../data/tasks'
 import { SECTION_COLORS } from '../data/tasks'
 import { listPresenceAll, presenceSelfId, syncRemotePresence, type PresencePeer } from '../services/presence'
+import { loadAIEngine } from '../services/ai'
+import { storeGet, storeSet } from '../services/localStore'
 
 export type DockPanelId = 'assistant' | 'chat' | 'tasks' | 'activity' | 'info' | 'more'
 
@@ -94,14 +97,15 @@ export default function RightDock({
 }: Props) {
   const [openPanel, setOpenPanel] = useState<DockPanelId | null>(null)
   const [presencePeers, setPresencePeers] = useState<PresencePeer[]>([])
+  const [aiEngine, setAiEngine] = useState<{ provider?: string; model?: string }>({})
   const [dockWidth, setDockWidth] = useState(() => {
     try {
-      const saved = Number(localStorage.getItem('meister-dock-width'))
+      const saved = Number(storeGet('meister-dock-width'))
       if (saved >= 300 && saved <= 760) return saved
     } catch {
       /* ignore */
     }
-    return 380
+    return 570
   })
   const panelRef = useRef<HTMLDivElement>(null)
 
@@ -121,7 +125,7 @@ export default function RightDock({
       window.removeEventListener('pointerup', up)
       try {
         const width = panelRef.current?.getBoundingClientRect().width
-        if (width) localStorage.setItem('meister-dock-width', String(Math.round(width)))
+        if (width) storeSet('meister-dock-width', String(Math.round(width)))
       } catch {
         /* ignore */
       }
@@ -129,6 +133,15 @@ export default function RightDock({
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
   }
+
+  useEffect(() => {
+    try {
+      const eng = loadAIEngine()
+      if (eng.provider || eng.model) setAiEngine(eng)
+    } catch {
+      /* ignore */
+    }
+  }, [openPanel])
 
   useEffect(() => {
     if (openPanelRequest) setOpenPanel(openPanelRequest.panel)
@@ -193,9 +206,9 @@ export default function RightDock({
     onUpdateNote(activeNote.id, { contentHtml: `${activeNote.contentHtml}${html}` })
   }
 
-  const railButtons: { id: DockPanelId; label: string; icon: React.ReactNode; primary?: boolean }[] = [
+  const railButtons: { id: DockPanelId; label: string; icon: React.ReactNode; primary?: boolean; topRule?: boolean }[] = [
     { id: 'assistant', label: 'Assistant', icon: <Sparkles size={22} strokeWidth={1.8} />, primary: true },
-    { id: 'chat', label: 'Chat', icon: <MessageSquare size={22} strokeWidth={1.8} /> },
+    { id: 'chat', label: 'Chat', icon: <MessageSquare size={22} strokeWidth={1.8} />, topRule: true },
     { id: 'tasks', label: 'Tasks', icon: <ListChecks size={22} strokeWidth={1.8} /> },
     { id: 'activity', label: 'Activity', icon: <History size={22} strokeWidth={1.8} /> },
     { id: 'info', label: 'Info', icon: <Info size={22} strokeWidth={1.8} /> },
@@ -208,7 +221,8 @@ export default function RightDock({
         {openPanel === 'assistant' && (
           <PanelShell title="Assistant" subtitle={view === 'notes' ? activeNote?.title ?? 'Workspace' : 'Workspace'}>
             <AIPanel
-              context={view === 'notes' && activeNote ? { title: activeNote.title || 'Untitled', content: activeText } : null}
+              noteId={view === 'notes' ? activeNote?.id : undefined}
+              context={view === 'notes' && activeNote ? { title: activeNote.title || 'Untitled', content: activeText, instructions: activeNote.instructions } : null}
               currentHtml={view === 'notes' && activeNote ? activeNote.contentHtml : ''}
               onInsert={handleInsertAI}
               onReplace={(html) => activeNote && onUpdateNote(activeNote.id, { contentHtml: html })}
@@ -318,8 +332,13 @@ export default function RightDock({
             {presencePeers.length > 0 && (
               <div className="dock-presence">
                 {presencePeers.slice(0, 6).map((p) => (
-                  <span key={p.clientId} className="dock-presence__chip" title={p.label || p.clientId}>
-                    {(p.label || p.clientId).slice(0, 2).toUpperCase()}
+                  <span
+                    key={p.clientId}
+                    className="dock-presence__chip"
+                    title={`${p.name || p.label || p.clientId} — editing ${p.noteId}`}
+                    style={p.color ? { background: p.color } : undefined}
+                  >
+                    {(p.name || p.label || p.clientId).slice(0, 2).toUpperCase()}
                   </span>
                 ))}
               </div>
@@ -335,6 +354,9 @@ export default function RightDock({
         {openPanel === 'more' && (
           <PanelShell title="More" subtitle="Quick navigation">
             <div className="dock-shortcuts">
+              <button type="button" className="dock-shortcut--settings" onClick={() => { setOpenPanel(null); onNavigate('settings') }}>
+                <Settings size={17} /> Settings
+              </button>
               {([
                 ['home', 'Home', Home],
                 ['projects', 'Projects', FolderKanban],
@@ -359,17 +381,20 @@ export default function RightDock({
 
       <aside className="dock-rail" aria-label="Context dock">
         <div className="dock-rail__group">
-          {railButtons.map(({ id, label, icon, primary }) => (
+          {railButtons.map(({ id, label, icon, primary, topRule }) => (
             <button
               key={id}
               type="button"
-              className={`dock-btn${primary ? ' dock-btn--assistant' : ''}${openPanel === id ? ' dock-btn--active' : ''}`}
+              className={`dock-btn${primary ? ' dock-btn--assistant' : ''}${topRule ? ' dock-btn--top-rule' : ''}${openPanel === id ? ' dock-btn--active' : ''}`}
               title={label}
               aria-label={label}
               aria-expanded={openPanel === id}
               onClick={() => toggle(id)}
             >
               {icon}
+              <span className="dock-btn__label">{label}</span>
+              {primary && aiEngine.provider && <span className="dock-btn__sublabel">{aiEngine.provider}</span>}
+              {primary && aiEngine.model && <span className="dock-btn__sublabel">{aiEngine.model}</span>}
             </button>
           ))}
         </div>
@@ -383,6 +408,7 @@ export default function RightDock({
             onClick={() => toggle('more')}
           >
             <MoreHorizontal size={22} strokeWidth={1.8} />
+            <span className="dock-btn__label">More</span>
           </button>
         </div>
       </aside>

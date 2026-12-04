@@ -1,3 +1,5 @@
+import { sanitizeHtml } from './sanitize'
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
@@ -16,6 +18,12 @@ function inline(text: string): string {
 
   out = escapeHtml(out)
 
+  // `out` is already HTML-escaped at this point — insert entities directly.
+  out = out.replace(/\[\[([^\]|]{1,120})(?:\|([^\]]{1,120}))?\]\]/g, (_m, target: string, label?: string) => {
+    const t = target.trim()
+    const l = (label ?? target).trim()
+    return `<span class="wiki-link" data-wiki="${t}">${l}</span>`
+  })
   out = out.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, '<img alt="$1" src="$2" loading="lazy">')
   out = out.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>')
   out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>')
@@ -69,7 +77,7 @@ export function markdownToHtml(markdown: string): string {
   }
 
   for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i]
+    const raw = lines[i] ?? ''
     const line = raw.trimEnd()
     const trimmed = line.trim()
 
@@ -100,8 +108,8 @@ export function markdownToHtml(markdown: string): string {
     const heading = trimmed.match(/^(#{1,6})\s+(.*)$/)
     if (heading) {
       flushAll()
-      const level = heading[1].length
-      out.push(`<h${level}>${inline(heading[2])}</h${level}>`)
+      const level = heading[1]!.length
+      out.push(`<h${level}>${inline(heading[2]!)}</h${level}>`)
       continue
     }
 
@@ -111,13 +119,13 @@ export function markdownToHtml(markdown: string): string {
       continue
     }
 
-    if (trimmed.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+    if (trimmed.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1] ?? '')) {
       flushAll()
       const headers = tableCells(trimmed)
       const rows: string[][] = []
       i += 2
-      while (i < lines.length && lines[i].trim().includes('|') && lines[i].trim()) {
-        rows.push(tableCells(lines[i]))
+      while (i < lines.length && (lines[i] ?? '').trim().includes('|') && (lines[i] ?? '').trim()) {
+        rows.push(tableCells(lines[i] ?? ''))
         i++
       }
       i--
@@ -133,7 +141,7 @@ export function markdownToHtml(markdown: string): string {
     if (quoteLine) {
       flushPara()
       flushList()
-      quote.push(quoteLine[1])
+      quote.push(quoteLine[1]!)
       continue
     }
     flushQuote()
@@ -146,8 +154,8 @@ export function markdownToHtml(markdown: string): string {
         out.push('<ul class="task-list">')
         list = 'task'
       }
-      const checked = task[1].toLowerCase() === 'x' ? ' checked' : ''
-      out.push(`<li class="task-item"><input type="checkbox" disabled${checked}> ${inline(task[2])}</li>`)
+      const checked = task[1]!.toLowerCase() === 'x' ? ' checked' : ''
+      out.push(`<li class="task-item"><input type="checkbox" disabled${checked}> ${inline(task[2]!)}</li>`)
       continue
     }
 
@@ -160,7 +168,7 @@ export function markdownToHtml(markdown: string): string {
         out.push('<ul>')
         list = 'ul'
       }
-      out.push(`<li>${inline(bullet[1])}</li>`)
+      out.push(`<li>${inline(bullet[1]!)}</li>`)
       continue
     }
 
@@ -173,7 +181,7 @@ export function markdownToHtml(markdown: string): string {
         out.push('<ol>')
         list = 'ol'
       }
-      out.push(`<li>${inline(numbered[1])}</li>`)
+      out.push(`<li>${inline(numbered[1]!)}</li>`)
       continue
     }
 
@@ -186,16 +194,16 @@ export function markdownToHtml(markdown: string): string {
     out.push(`<pre><code${cls}>${escapeHtml(code.join('\n'))}</code></pre>`)
   }
   flushAll()
-  return out.join('\n')
+  return sanitizeHtml(out.join('\n'))
 }
 
-const AI_META_LINE = /\b(Topic:|Current Content:|Goal:|Constraints:|I should|Check:|Use Markdown|Keep the tone)\b/i
+const AI_META_LINE = /\b(Topic:|Current Content:|Goal:|Constraints:|I should|Check:|Use Markdown|Keep the tone)/i
 
 export function cleanAIResponse(text: string): string {
   const raw = text.replace(/\r\n/g, '\n').trim()
   if (!raw) return ''
   const fenced = raw.match(/^```(?:markdown|md)?\s*\n([\s\S]*?)\n?```$/i)
-  const body = (fenced ? fenced[1] : raw).trim()
+  const body = (fenced?.[1] ?? raw).trim()
   if (!AI_META_LINE.test(body)) return body
 
   const lines = body.split('\n')
@@ -207,7 +215,7 @@ export function cleanAIResponse(text: string): string {
   if (heading && heading.index !== undefined) return afterMeta.slice(heading.index).trim()
 
   for (let i = firstMeta + 1; i < lines.length; i++) {
-    const line = lines[i].trim()
+    const line = (lines[i] ?? '').trim()
     if (!line || AI_META_LINE.test(line) || /^[-*+]\s|^\d+[.)]\s/.test(line)) continue
     return lines.slice(i).join('\n').trim()
   }
@@ -268,7 +276,7 @@ export function normalizeEditorHtml(html: string): string {
 
   for (let i = 0; i < items.length; i++) {
     if (consumed.has(i)) continue
-    const el = items[i]
+    const el = items[i]!
     if (!isPlainMarkdownParagraph(el)) continue
     const source = paragraphMarkdown(el)
     if (!looksLikeMarkdown(source)) continue
@@ -282,7 +290,7 @@ export function normalizeEditorHtml(html: string): string {
     const parts = [source]
     let j = i + 1
     while (j < items.length && !consumed.has(j)) {
-      const next = items[j]
+      const next = items[j]!
       if (!isPlainMarkdownParagraph(next)) break
       const nextSource = paragraphMarkdown(next)
       if (!nextSource || markdownListKind(nextSource) !== kind) break
@@ -294,5 +302,5 @@ export function normalizeEditorHtml(html: string): string {
     replaceWithHtml(el, markdownToHtml(parts.join('\n')), doc)
   }
 
-  return root.innerHTML
+  return sanitizeHtml(root.innerHTML)
 }
