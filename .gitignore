@@ -29,3 +29,6 @@ dist-ssr
 # Server runtime
 .server-token
 ai-usage.jsonl
+
+# Local notes
+notes/
